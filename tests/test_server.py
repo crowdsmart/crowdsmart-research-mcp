@@ -1,101 +1,168 @@
-"""Tests for the server as a whole: its curated tools, their safety hints, errors and startup."""
+"""Tests for the server as a whole: its toolsets and tools, their safety hints, errors and startup."""
+
+import json
+import re
+from pathlib import Path
 
 import httpx2
 import pytest
 from mcp import Client
+from mcp.types import Tool
 
 from crowdsmart_mcp import server
 from tests.helpers import FakeApi, call_tool, error_text
 
 pytestmark = pytest.mark.anyio
 
-KNOWLEDGE_AGENT_TOOLS = {
-    "list_my_communities",
-    "list_community_members",
-    "list_knowledge_agents",
-    "create_knowledge_agent",
-    "update_knowledge_agent",
-    "set_knowledge_agent_visibility",
-    "ask_knowledge_agent",
-    "list_documents",
-    "read_document",
-    "upload_document",
-    "get_document_status",
-    "add_text_document",
-    "delete_document",
-    "check_corpus_quality",
-    "list_document_dates",
-    "set_document_publication_date",
+# The tools of each toolset, in the order of the server's instructions.
+TOOLS: dict[str, set[str]] = {
+    "knowledge_agents": {
+        "list_my_communities",
+        "list_community_members",
+        "list_knowledge_agents",
+        "create_knowledge_agent",
+        "update_knowledge_agent",
+        "set_knowledge_agent_visibility",
+        "ask_knowledge_agent",
+        "list_documents",
+        "read_document",
+        "upload_document",
+        "get_document_status",
+        "add_text_document",
+        "delete_document",
+        "check_corpus_quality",
+        "list_document_dates",
+        "set_document_publication_date",
+        "get_knowledge_agent_causal_map",
+        "get_answer_claims",
+    },
+    "jams": {
+        "list_jams",
+        "get_jam",
+        "create_jam",
+        "launch_jam",
+        "add_agents_to_jam",
+        "get_jam_results",
+        "get_jam_responses",
+        "carry_on_jam_agents",
+        "invite_to_jam",
+        "submit_jam_response",
+    },
+    "kmas": {
+        "list_kmas",
+        "list_kma_domains",
+        "get_kma_domain",
+        "get_kma_model",
+        "get_kma_forecast",
+        "run_kma_model",
+        "get_kma_run",
+        "list_kma_case_jams",
+        "get_kma_scoreboard",
+        "get_kma_gain_report",
+        "get_kma_ledger",
+    },
+    "kma_documents": {
+        "list_kma_documents",
+        "read_kma_extraction",
+        "review_kma_document",
+        "tag_kma_document",
+    },
+    "kma_build": {
+        "create_kma_domain",
+        "set_kma_domain_subject",
+        "set_kma_domain_target",
+        "set_kma_domain_criteria",
+        "create_kma",
+        "enable_kma",
+        "attach_kma_to_domain",
+        "archive_kma",
+        "restore_kma",
+        "check_kma_build_preflight",
+        "start_kma_build",
+        "get_kma_builds",
+        "decide_kma_build",
+        "get_kma_map_changes",
+        "submit_kma_build_request",
+        "list_kma_build_requests",
+        "get_kma_build_request",
+        "accept_kma_build_brief",
+        "get_kma_switches",
+        "set_kma_switch",
+        "get_kma_stale_sources",
+        "start_kma_source_repair",
+        "get_kma_source_repair",
+        "publish_kma_source_repair",
+        "publish_kma_refit",
+    },
+    "kma_cases": {
+        "add_kma_case",
+        "set_kma_case_profile",
+        "set_kma_case_as_of",
+        "set_kma_case_freeze_date",
+        "freeze_kma_forecast",
+        "get_kma_case_freezes",
+        "start_kma_case_jam",
+        "get_kma_case_collective",
+        "accept_kma_case_collective",
+        "freeze_kma_case_collective",
+        "get_kma_panel_record",
+        "resolve_kma_case",
+        "mark_kma_case_unscored",
+        "correct_kma_case_outcome",
+        "retract_kma_case_outcome",
+        "get_kma_stale_outcomes",
+        "get_kma_reading_corrections",
+        "set_aside_kma_reading",
+        "restore_kma_reading",
+        "give_kma_reading",
+        "retry_kma_failed_call",
+    },
+    "kma_learning": {
+        "list_kma_needs",
+        "ask_kma_need",
+        "get_kma_cohort",
+        "invite_to_kma_cohort",
+        "remove_from_kma_cohort",
+        "state_kma_row",
+        "withdraw_kma_answer",
+        "start_kma_revision",
+        "publish_kma_revision",
+        "list_kma_lessons",
+        "state_kma_lesson",
+        "withdraw_kma_lesson",
+    },
+    "kma_history": {
+        "get_kma_history",
+        "get_kma_published_version",
+        "get_kma_build_record",
+        "get_kma_frozen_forecast",
+    },
+    "models": {"run_model", "get_model_version", "get_model_run", "list_models"},
+    "jam_claims": {
+        "list_my_jam_contributions",
+        "offer_jam_contribution",
+        "list_jam_claims",
+        "decide_jam_claim",
+    },
 }
-JAM_TOOLS = {
-    "list_jams",
-    "get_jam",
-    "create_jam",
-    "launch_jam",
-    "add_agents_to_jam",
-    "get_jam_results",
-    "get_jam_responses",
+ALL_TOOLS = {tool for tools in TOOLS.values() for tool in tools}
+# The toolset of each tool.
+OWNER = {tool: toolset for toolset, tools in TOOLS.items() for tool in tools}
+
+# The toolsets that each choice turns on: the toolsets named, and the toolsets that
+# their work cannot finish without.
+TURNS_ON: dict[str, tuple[str, ...]] = {
+    "knowledge_agents": ("knowledge_agents",),
+    "jams": ("knowledge_agents", "jams"),
+    "kmas": ("kmas",),
+    "kma_documents": ("knowledge_agents", "kmas", "kma_documents"),
+    "kma_build": ("knowledge_agents", "kmas", "kma_documents", "kma_build"),
+    "kma_cases": ("knowledge_agents", "jams", "kmas", "kma_documents", "kma_cases"),
+    "kma_learning": ("kmas", "kma_learning"),
+    "kma_history": ("kmas", "kma_history"),
+    "models": ("models",),
+    "jam_claims": ("knowledge_agents", "jams", "jam_claims"),
 }
-KMA_TOOLS = {
-    "list_kma_domains",
-    "get_kma_domain",
-    "create_kma_domain",
-    "add_kma_case",
-    "set_kma_case_profile",
-    "resolve_kma_case",
-    "mark_kma_case_unscored",
-    "get_kma_scoreboard",
-    "list_kmas",
-    "create_kma",
-    "enable_kma",
-    "attach_kma_to_domain",
-    "list_kma_documents",
-    "read_kma_extraction",
-    "review_kma_document",
-    "tag_kma_document",
-    "check_kma_build_preflight",
-    "start_kma_build",
-    "get_kma_builds",
-    "decide_kma_build",
-    "get_kma_forecast",
-    "get_kma_model",
-    "freeze_kma_forecast",
-    "get_kma_switches",
-    "set_kma_switch",
-    "list_kma_needs",
-    "ask_kma_need",
-    "get_kma_cohort",
-    "invite_to_kma_cohort",
-    "remove_from_kma_cohort",
-}
-KMA_HISTORY_TOOLS = {
-    "run_kma_model",
-    "get_kma_run",
-    "get_kma_history",
-    "get_kma_published_version",
-    "get_kma_build_record",
-    "get_kma_frozen_forecast",
-}
-KMA_CORRECTION_TOOLS = {
-    "correct_kma_case_outcome",
-    "retract_kma_case_outcome",
-    "get_kma_stale_outcomes",
-    "set_aside_kma_reading",
-    "give_kma_reading",
-    "restore_kma_reading",
-    "retry_kma_failed_call",
-    "get_kma_reading_corrections",
-    "state_kma_row",
-    "withdraw_kma_answer",
-    "start_kma_revision",
-    "publish_kma_revision",
-    "get_kma_stale_sources",
-    "start_kma_source_repair",
-    "get_kma_source_repair",
-    "publish_kma_source_repair",
-    "publish_kma_refit",
-}
-MODEL_TOOLS = {"run_model", "get_model_version", "get_model_run"}
 
 READ_ONLY = {
     "list_my_communities",
@@ -113,6 +180,9 @@ READ_ONLY = {
     "list_kma_domains",
     "get_kma_domain",
     "get_kma_scoreboard",
+    "list_kma_case_jams",
+    "get_kma_gain_report",
+    "get_kma_ledger",
     "list_kmas",
     "list_kma_documents",
     "read_kma_extraction",
@@ -131,6 +201,17 @@ READ_ONLY = {
     "get_kma_source_repair",
     "get_model_version",
     "get_model_run",
+    "get_kma_map_changes",
+    "list_kma_build_requests",
+    "get_kma_build_request",
+    "get_kma_case_freezes",
+    "get_kma_panel_record",
+    "list_kma_lessons",
+    "list_models",
+    "get_knowledge_agent_causal_map",
+    "get_answer_claims",
+    "list_my_jam_contributions",
+    "list_jam_claims",
 }
 DESTRUCTIVE = {
     "update_knowledge_agent",
@@ -155,23 +236,79 @@ DESTRUCTIVE = {
     "start_kma_source_repair",
     "publish_kma_source_repair",
     "publish_kma_refit",
+    "set_kma_domain_subject",
+    "set_kma_domain_criteria",
+    "archive_kma",
+    "restore_kma",
+    "submit_kma_build_request",
+    "accept_kma_build_brief",
+    "set_kma_case_as_of",
+    "set_kma_case_freeze_date",
+    "accept_kma_case_collective",
+    "state_kma_lesson",
+    "withdraw_kma_lesson",
+    "offer_jam_contribution",
+    "decide_jam_claim",
 }
 # Not read-only, because they can queue model calls on CrowdSmart's worker.
-QUEUE_ONLY = {"get_kma_builds", "get_kma_forecast", "list_kma_needs"}
+QUEUE_ONLY = {
+    "get_kma_builds",
+    "get_kma_forecast",
+    "list_kma_needs",
+    "get_kma_case_collective",
+}
 
 
-async def test_server_offers_only_the_curated_tools():
-    async with Client(server.mcp) as client:
-        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+def tools_of(*toolsets: str) -> set[str]:
+    return {tool for toolset in toolsets for tool in TOOLS[toolset]}
 
-    assert set(tools) == (
-        KNOWLEDGE_AGENT_TOOLS
-        | JAM_TOOLS
-        | KMA_TOOLS
-        | KMA_HISTORY_TOOLS
-        | KMA_CORRECTION_TOOLS
-        | MODEL_TOOLS
-    )
+
+async def offered(toolsets: str | None) -> dict[str, Tool]:
+    """The tools that a server started with this choice of toolsets offers."""
+    async with Client(server.build(server.resolve(toolsets))) as client:
+        return {tool.name: tool for tool in (await client.list_tools()).tools}
+
+
+def test_each_toolset_has_exactly_its_own_tools():
+    assert list(server.TOOLSETS) == list(TOOLS)
+    registered = {
+        name: [fn.__name__ for fn, _ in toolset.tools]
+        for name, toolset in server.TOOLSETS.items()
+    }
+    assert {name: set(tools) for name, tools in registered.items()} == TOOLS
+    # No tool is in two toolsets, or twice in one.
+    assert sum(len(tools) for tools in registered.values()) == len(ALL_TOOLS)
+
+
+async def test_server_offers_the_default_toolsets_without_a_choice():
+    assert server.DEFAULT == ("knowledge_agents", "jams", "kmas")
+    assert set(await offered(None)) == tools_of(*server.DEFAULT)
+
+
+@pytest.mark.parametrize("toolset", list(TOOLS))
+async def test_a_toolset_offers_its_tools_and_those_of_the_toolsets_it_turns_on(
+    toolset: str,
+):
+    assert set(await offered(toolset)) == tools_of(*TURNS_ON[toolset])
+
+
+@pytest.mark.parametrize(
+    ("toolsets", "turned_on"),
+    [
+        ("default,models", ("knowledge_agents", "jams", "kmas", "models")),
+        ("kma_learning,kma_history", ("kmas", "kma_learning", "kma_history")),
+        ("all", tuple(TOOLS)),
+    ],
+)
+async def test_server_offers_only_the_chosen_toolsets(
+    toolsets: str, turned_on: tuple[str, ...]
+):
+    assert set(await offered(toolsets)) == tools_of(*turned_on)
+
+
+async def test_every_tool_has_its_safety_hints():
+    tools = await offered("all")
+
     hints = {
         name: tool.annotations
         for name, tool in tools.items()
@@ -183,6 +320,144 @@ async def test_server_offers_only_the_curated_tools():
     assert destructive == DESTRUCTIVE
     idempotent = {name for name, hint in hints.items() if hint.idempotent_hint}
     assert idempotent == QUEUE_ONLY
+
+
+def in_order(*names: str) -> tuple[str, ...]:
+    return tuple(name for name in server.TOOLSETS if name in names)
+
+
+@pytest.mark.parametrize(
+    ("toolsets", "names"),
+    [
+        (None, server.DEFAULT),
+        ("", server.DEFAULT),
+        (" , ", server.DEFAULT),
+        ("default", server.DEFAULT),
+        ("all", tuple(server.TOOLSETS)),
+        ("models, default", in_order(*server.DEFAULT, "models")),
+        ("models,kmas,models", in_order("kmas", "models")),
+        ("default,all", tuple(server.TOOLSETS)),
+        *((toolset, in_order(*turned_on)) for toolset, turned_on in TURNS_ON.items()),
+        # A toolset that another turned on is not turned on twice.
+        (
+            "kma_cases,jams,kma_build",
+            in_order(*TURNS_ON["kma_cases"], *TURNS_ON["kma_build"]),
+        ),
+    ],
+)
+def test_a_choice_turns_on_its_toolsets_and_what_they_require_in_order(
+    toolsets: str | None, names: tuple[str, ...]
+):
+    assert server.resolve(toolsets) == names
+
+
+def test_the_requirements_of_the_toolsets_have_no_cycle():
+    def requires(name: str, path: tuple[str, ...]) -> None:
+        assert name not in path, f"{' -> '.join(path)} -> {name}"
+        for required in server.TOOLSETS[name].requires:
+            assert required in server.TOOLSETS
+            requires(required, (*path, name))
+
+    for name in server.TOOLSETS:
+        requires(name, ())
+
+
+def test_an_unknown_toolset_is_refused_with_the_names():
+    with pytest.raises(ValueError, match='Unknown toolset "modls"') as error:
+        _ = server.resolve("default,modls")
+
+    assert all(name in str(error.value) for name in server.TOOLSETS)
+
+
+def test_instructions_cover_only_the_chosen_toolsets():
+    default = server.build(server.DEFAULT).instructions
+    everything = server.build(server.TOOLSETS).instructions
+    assert default is not None
+    assert everything is not None
+
+    for tool in ("ask_knowledge_agent", "launch_jam", "get_kma_forecast"):
+        assert tool in default
+    for tool in ("get_kma_history", "publish_kma_source_repair", "run_model"):
+        assert tool not in default
+        assert tool in everything
+
+
+# Words of the instructions that look like tool names and are not: the toolsets,
+# two arguments and three reply fields.
+NOT_TOOLS = {*TOOLS, "agent_ids", "as_of", "author_id", "jam_claim", "run_id"}
+
+
+def test_the_instructions_name_only_tools_that_exist():
+    everything = server.build(server.TOOLSETS).instructions
+    assert everything is not None
+
+    words = set(re.findall(r"[a-z]+(?:_[a-z]+)+", everything))
+
+    assert words - ALL_TOOLS - NOT_TOOLS == set()
+
+
+@pytest.mark.parametrize(
+    ("toolsets", "count"),
+    [
+        (None, 39),
+        ("all", 113),
+        ("kma_build,kma_cases", 89),
+        ("kma_build,kma_cases,kma_learning", 101),
+        ("models", 4),
+    ],
+)
+async def test_the_server_offers_the_number_of_tools_that_the_readme_gives(
+    toolsets: str | None, count: int
+):
+    assert len(await offered(toolsets)) == count
+
+
+def test_the_readme_has_one_row_for_each_tool():
+    readme = (Path(__file__).parent.parent / "README.md").read_text()
+
+    rows = re.findall(r"^\| `([a-z_]+)` \| .* \|$", readme, flags=re.MULTILINE)
+
+    # The Toolsets tables have rows for the toolsets and for the choice "all".
+    tools = [row for row in rows if row not in (*TOOLS, "all")]
+    assert sorted(tools) == sorted(ALL_TOOLS)
+    assert set(TOOLS) <= set(rows)
+
+
+def named_tools(text: str) -> list[tuple[str, str]]:
+    """Each tool that a text names, with the 120 characters that follow the name."""
+    text = " ".join(text.split())
+    return [
+        (match.group(), text[match.end() : match.end() + 120])
+        for match in re.finditer(r"[a-z]+(?:_[a-z]+)+", text)
+        if match.group() in ALL_TOOLS
+    ]
+
+
+@pytest.mark.parametrize("toolset", list(TOOLS))
+async def test_a_text_names_a_tool_that_is_not_offered_only_with_its_toolset(
+    toolset: str,
+):
+    """A user who turns on one toolset is not sent to a tool that the server lacks.
+
+    The instructions and descriptions of a server may name a tool of a toolset that
+    is not on, for a separate job, when the toolset's name follows.
+    """
+    names = server.resolve(toolset)
+    instructions = server.build(names).instructions
+    assert instructions is not None
+    tools = await offered(toolset)
+    texts = {"the instructions": instructions}
+    for name, tool in tools.items():
+        texts[name] = f"{tool.description} {json.dumps(tool.input_schema)}"
+
+    unmarked = [
+        f"{where} names {tool} without ({OWNER[tool]} toolset)"
+        for where, text in texts.items()
+        for tool, after in named_tools(text)
+        if tool not in tools and f"{OWNER[tool]} toolset" not in after
+    ]
+
+    assert unmarked == []
 
 
 async def test_every_request_sends_the_api_key(api: FakeApi):
@@ -366,6 +641,58 @@ def test_main_exits_without_an_api_key(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("CROWDSMART_API_KEY", raising=False)
 
     with pytest.raises(SystemExit) as exit_info:
-        server.main()
+        server.main([])
 
     assert "CROWDSMART_API_KEY" in str(exit_info.value.code)
+
+
+@pytest.mark.parametrize("source", ["environment", "argument"])
+def test_main_exits_for_an_unknown_toolset(
+    monkeypatch: pytest.MonkeyPatch, source: str
+):
+    monkeypatch.setenv("CROWDSMART_API_KEY", "crc_test")
+    monkeypatch.delenv("CROWDSMART_TOOLSETS", raising=False)
+    if source == "environment":
+        monkeypatch.setenv("CROWDSMART_TOOLSETS", "modls")
+
+    with pytest.raises(SystemExit) as exit_info:
+        server.main(["--toolsets", "modls"] if source == "argument" else [])
+
+    assert 'Unknown toolset "modls"' in str(exit_info.value.code)
+
+
+class StubServer:
+    def run(self, transport: str) -> None:
+        assert transport == "stdio"
+
+
+@pytest.mark.parametrize(
+    ("environment", "argv", "names"),
+    [
+        (None, [], server.DEFAULT),
+        ("models", [], ("models",)),
+        # The argument takes the place of the environment variable.
+        ("modls", ["--toolsets", "models"], ("models",)),
+    ],
+)
+def test_main_starts_the_chosen_toolsets(
+    monkeypatch: pytest.MonkeyPatch,
+    environment: str | None,
+    argv: list[str],
+    names: tuple[str, ...],
+):
+    monkeypatch.setenv("CROWDSMART_API_KEY", "crc_test")
+    monkeypatch.delenv("CROWDSMART_TOOLSETS", raising=False)
+    if environment is not None:
+        monkeypatch.setenv("CROWDSMART_TOOLSETS", environment)
+    built: list[tuple[str, ...]] = []
+
+    def build(chosen: tuple[str, ...]) -> StubServer:
+        built.append(chosen)
+        return StubServer()
+
+    monkeypatch.setattr(server, "build", build)
+
+    server.main(argv)
+
+    assert built == [names]

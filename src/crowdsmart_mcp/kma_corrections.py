@@ -12,21 +12,15 @@ sources.
 from typing import Any
 
 from crowdsmart_mcp import api
-from crowdsmart_mcp.api import ADDS, CHANGES, READS, Id
-from crowdsmart_mcp.app import mcp
-from crowdsmart_mcp.kmas import DOMAINS
-
-
-def _v2(agent_id: str) -> str:
-    return f"/api/knowledge-agents/{agent_id}/kma/v2"
-
+from crowdsmart_mcp.api import ADDS, CHANGES, DOMAINS, READS, Id, kma_v2
+from crowdsmart_mcp.app import kma_build, kma_cases, kma_learning
 
 # ---------------------------------------------------------------------------------------
 # A case's outcome
 # ---------------------------------------------------------------------------------------
 
 
-@mcp.tool(annotations=CHANGES)
+@kma_cases.tool(annotations=CHANGES)
 async def correct_kma_case_outcome(
     domain_id: Id,
     case_id: Id,
@@ -37,11 +31,11 @@ async def correct_kma_case_outcome(
     replaces: int,
     preview: bool = True,
 ) -> dict[str, Any]:
-    """Correct the recorded outcome of a resolved case.
+    """Correct the recorded outcome of a resolved case. For the domain's owner.
 
     With preview (the default), nothing is written. The reply is the report of
     what the correction changes, for each KMA of the domain: the score of its
-    frozen forecast before and after (null when it froze none), the need made
+    frozen forecasts before and after (null when it froze none), the need made
     void with its questions closed, the lesson withdrawn or kept, whether the
     corrected outcome surprises it, and what its learning does. Show the
     report. Call again with preview false only when the domain's owner has
@@ -50,7 +44,18 @@ async def correct_kma_case_outcome(
     only its score does. CrowdSmart refuses a correction that changes nothing:
     to correct only the source or the date, send the same state. When the
     correction is written, CrowdSmart starts a refit for each KMA whose
-    "counts" switch is on, and publishes it when its readings are done.
+    "counts" switch is on. It publishes the refit when its readings are done
+    and it passes its check, and holds a refit that fails the check.
+
+    A score is a mean over the days each freeze stood, up to the outcome's
+    date, so a corrected date alone can change it: the report works out the
+    score after with the corrected date ("after_date").
+
+    What the report leaves out:
+    - With a KMA's "reliability" switch on, the record of how often each
+      person and reader was right stays as scored on the first outcome.
+    - With "learned_base_rate" on, the live forecasts of the domain's other
+      open cases follow the corrected outcome.
 
     Args:
         domain_id: A domain you own.
@@ -76,18 +81,21 @@ async def correct_kma_case_outcome(
     return await api.call("POST", path, json=body)
 
 
-@mcp.tool(annotations=CHANGES)
+@kma_cases.tool(annotations=CHANGES)
 async def retract_kma_case_outcome(
     domain_id: Id, case_id: Id, reason: str, replaces: int, preview: bool = True
 ) -> dict[str, Any]:
-    """Take back an outcome that was recorded on the wrong case. The case is then open again.
+    """Take back an outcome that was recorded on the wrong case. The case is then open again. For the domain's owner.
 
     An open case can be resolved again or marked not scored. The retracted
     outcome stays in the case's "resolution_history" (get_kma_domain). With
     preview (the default), nothing is written: the reply is the report of what
-    the retraction changes, as for correct_kma_case_outcome. Call again with
-    preview false only when the domain's owner has accepted it in the
-    conversation.
+    the retraction changes, as for correct_kma_case_outcome, with the same
+    things left out. Call again with preview false only when the domain's
+    owner has accepted it in the conversation. With a KMA's "reliability"
+    switch on, the retracted outcome stays in the record of how often each
+    person and reader was right, and a new outcome of the case is not scored
+    for it.
 
     Args:
         domain_id: A domain you own.
@@ -101,7 +109,7 @@ async def retract_kma_case_outcome(
     return await api.call("POST", path, json=body)
 
 
-@mcp.tool(annotations=READS)
+@kma_cases.tool(annotations=READS)
 async def get_kma_stale_outcomes(agent_id: Id) -> dict[str, Any]:
     """List what a KMA's models learned from outcomes since corrected or retracted. For the KMA's owner.
 
@@ -109,15 +117,16 @@ async def get_kma_stale_outcomes(agent_id: Id) -> dict[str, Any]:
     cases whose outcome changed since, with those cases. "frozen_forecasts"
     lists the forecasts frozen with such a model. A new refit puts a model
     right. When the KMA's "counts" switch is on ("counts_switch_on"),
-    CrowdSmart starts that refit after a correction and publishes it when its
-    readings are done. When the switch is off, no refit starts, and these tools
+    CrowdSmart starts that refit after a correction. It publishes the refit
+    when its readings are done and it passes its check, and holds a refit that
+    fails the check. When the switch is off, no refit starts, and these tools
     cannot start one. A frozen forecast never changes. This report changes
     nothing.
 
     Args:
         agent_id: ID of a KMA you own.
     """
-    return await api.call("GET", f"{_v2(agent_id)}/outcomes/stale")
+    return await api.call("GET", f"{kma_v2(agent_id)}/outcomes/stale")
 
 
 # ---------------------------------------------------------------------------------------
@@ -125,7 +134,7 @@ async def get_kma_stale_outcomes(agent_id: Id) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------------
 
 
-@mcp.tool(annotations=CHANGES)
+@kma_cases.tool(annotations=CHANGES)
 async def set_aside_kma_reading(
     agent_id: Id, case_id: Id, call: str, reason: str, preview: bool = True
 ) -> dict[str, Any]:
@@ -148,11 +157,11 @@ async def set_aside_kma_reading(
         preview: Return the report and write nothing (default true).
     """
     body = {"call": call, "reason": reason, "preview": preview}
-    path = f"{_v2(agent_id)}/cases/{case_id}/readings/set-aside"
+    path = f"{kma_v2(agent_id)}/cases/{case_id}/readings/set-aside"
     return await api.call("POST", path, json=body)
 
 
-@mcp.tool(annotations=CHANGES)
+@kma_cases.tool(annotations=CHANGES)
 async def give_kma_reading(
     agent_id: Id,
     case_id: Id,
@@ -191,11 +200,11 @@ async def give_kma_reading(
     if quote is not None:
         body["quote"] = quote
     body |= {"reason": reason, "preview": preview}
-    path = f"{_v2(agent_id)}/cases/{case_id}/readings/state"
+    path = f"{kma_v2(agent_id)}/cases/{case_id}/readings/state"
     return await api.call("POST", path, json=body)
 
 
-@mcp.tool(annotations=CHANGES)
+@kma_cases.tool(annotations=CHANGES)
 async def restore_kma_reading(
     agent_id: Id,
     case_id: Id,
@@ -229,11 +238,11 @@ async def restore_kma_reading(
     if variable is not None:
         body["variable"] = variable
     body["preview"] = preview
-    path = f"{_v2(agent_id)}/cases/{case_id}/readings/restore"
+    path = f"{kma_v2(agent_id)}/cases/{case_id}/readings/restore"
     return await api.call("POST", path, json=body)
 
 
-@mcp.tool(annotations=CHANGES)
+@kma_cases.tool(annotations=CHANGES)
 async def retry_kma_failed_call(
     agent_id: Id, case_id: Id, call: str, reason: str, preview: bool = True
 ) -> dict[str, Any]:
@@ -257,11 +266,11 @@ async def retry_kma_failed_call(
         preview: Return the report and write nothing (default true).
     """
     body = {"call": call, "reason": reason, "preview": preview}
-    path = f"{_v2(agent_id)}/cases/{case_id}/readings/retry"
+    path = f"{kma_v2(agent_id)}/cases/{case_id}/readings/retry"
     return await api.call("POST", path, json=body)
 
 
-@mcp.tool(annotations=READS)
+@kma_cases.tool(annotations=READS)
 async def get_kma_reading_corrections(agent_id: Id) -> dict[str, Any]:
     """List a KMA's reading corrections, and what they leave out of date. For the KMA's owner.
 
@@ -274,7 +283,7 @@ async def get_kma_reading_corrections(agent_id: Id) -> dict[str, Any]:
     Args:
         agent_id: ID of a KMA you own.
     """
-    return await api.call("GET", f"{_v2(agent_id)}/readings")
+    return await api.call("GET", f"{kma_v2(agent_id)}/readings")
 
 
 # ---------------------------------------------------------------------------------------
@@ -282,7 +291,7 @@ async def get_kma_reading_corrections(agent_id: Id) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------------
 
 
-@mcp.tool(annotations=ADDS)
+@kma_learning.tool(annotations=ADDS)
 async def state_kma_row(
     agent_id: Id,
     perspective: str,
@@ -293,8 +302,10 @@ async def state_kma_row(
 ) -> dict[str, Any]:
     """State the owner's value for one probability row of a published perspective, with the reason.
 
-    The value is one voice on the row, beside the model's and other people's
-    answers. It does not override them. Nothing is published:
+    State only the value and the reason that the KMA's owner gave in the
+    conversation: it is recorded as the owner's statement. The value is one
+    voice on the row, beside the model's and other people's answers. It does
+    not override them. Nothing is published:
     start_kma_revision shows the rows that the voices move. The reply gives
     the statement's position ("statement"), which withdraw_kma_answer names.
     You can have one statement in force on a row: withdraw it before you state
@@ -315,18 +326,20 @@ async def state_kma_row(
     if given is not None:
         body["given"] = given
     body |= {"probabilities": probabilities, "reason": reason}
-    return await api.call("POST", f"{_v2(agent_id)}/rows/state", json=body)
+    return await api.call("POST", f"{kma_v2(agent_id)}/rows/state", json=body)
 
 
-@mcp.tool(annotations=CHANGES)
+@kma_learning.tool(annotations=CHANGES)
 async def withdraw_kma_answer(
     agent_id: Id, reason: str, question: str | None = None, statement: int | None = None
 ) -> dict[str, Any]:
     """Withdraw an answer to a KMA's question, or a row statement, with the reason.
 
-    A respondent can withdraw their own answer, and the KMA's owner can set any
-    answer aside. The answer stays on record and counts for nothing from now
-    on. This cannot be undone: a changed mind is a new answer or a new
+    For the person who gave the answer, or the KMA's owner: a respondent can
+    withdraw their own answer, and the owner can set any answer aside. For an
+    archived KMA, only the respondent can. Withdraw an answer only when that
+    person decides it in the conversation. The answer stays on record and
+    counts for nothing from now on. This cannot be undone: a changed mind is a new answer or a new
     statement. Its question is open again; if its answer-by date has passed,
     CrowdSmart then closes it as unmet. A case fact leaves the live forecasts
     at once. A probability stays in the published model until a revision is
@@ -344,10 +357,10 @@ async def withdraw_kma_answer(
         body["question"] = question
     if statement is not None:
         body["statement"] = statement
-    return await api.call("POST", f"{_v2(agent_id)}/answers/withdraw", json=body)
+    return await api.call("POST", f"{kma_v2(agent_id)}/answers/withdraw", json=body)
 
 
-@mcp.tool(annotations=ADDS)
+@kma_learning.tool(annotations=ADDS)
 async def start_kma_revision(agent_id: Id, perspective: str) -> dict[str, Any]:
     """Start a revision of a published perspective: its model fitted again with the answers in force.
 
@@ -365,10 +378,10 @@ async def start_kma_revision(agent_id: Id, perspective: str) -> dict[str, Any]:
         perspective: A published perspective, from get_kma_model.
     """
     body = {"perspective": perspective}
-    return await api.call("POST", f"{_v2(agent_id)}/revise", json=body)
+    return await api.call("POST", f"{kma_v2(agent_id)}/revise", json=body)
 
 
-@mcp.tool(annotations=CHANGES)
+@kma_learning.tool(annotations=CHANGES)
 async def publish_kma_revision(
     agent_id: Id, revision_id: Id, model_sha256: str
 ) -> dict[str, Any]:
@@ -384,7 +397,7 @@ async def publish_kma_revision(
         revision_id: The "revision" from start_kma_revision, for example "a2".
         model_sha256: The "model"."sha256" of the revision as previewed.
     """
-    path = f"{_v2(agent_id)}/revise/{revision_id}/publish"
+    path = f"{kma_v2(agent_id)}/revise/{revision_id}/publish"
     return await api.call("POST", path, json={"model_sha256": model_sha256})
 
 
@@ -393,7 +406,7 @@ async def publish_kma_revision(
 # ---------------------------------------------------------------------------------------
 
 
-@mcp.tool(annotations=READS)
+@kma_build.tool(annotations=READS)
 async def get_kma_stale_sources(agent_id: Id) -> dict[str, Any]:
     """List the documents that a KMA's published model or frozen forecasts used and that changed since. For the KMA's owner.
 
@@ -407,10 +420,10 @@ async def get_kma_stale_sources(agent_id: Id) -> dict[str, Any]:
     Args:
         agent_id: ID of a KMA you own.
     """
-    return await api.call("GET", f"{_v2(agent_id)}/sources/stale")
+    return await api.call("GET", f"{kma_v2(agent_id)}/sources/stale")
 
 
-@mcp.tool(annotations=CHANGES)
+@kma_build.tool(annotations=CHANGES)
 async def start_kma_source_repair(
     agent_id: Id, documents: list[str], reason: str, show_text: bool
 ) -> dict[str, Any]:
@@ -441,10 +454,10 @@ async def start_kma_source_repair(
             it is never published, and cannot be undone.
     """
     body = {"documents": documents, "reason": reason, "show_text": show_text}
-    return await api.call("POST", f"{_v2(agent_id)}/sources/repair", json=body)
+    return await api.call("POST", f"{kma_v2(agent_id)}/sources/repair", json=body)
 
 
-@mcp.tool(annotations=READS)
+@kma_build.tool(annotations=READS)
 async def get_kma_source_repair(
     agent_id: Id, repair_id: Id | None = None
 ) -> dict[str, Any]:
@@ -457,18 +470,20 @@ async def get_kma_source_repair(
     "model_sha256". While an open case's "readings_waiting" is not 0, its
     "after" is not final. "complete" is true when no step is left. Without a
     repair_id, the reply lists every repair, and "text_withheld" names the
-    documents whose text the history no longer shows.
+    documents whose text the history no longer shows. "next" can say to start
+    a refit, or name a refit that failed its check: these tools cannot start a
+    refit, and no tool publishes one that fails its check.
 
     Args:
         agent_id: ID of a KMA you own.
         repair_id: The "repair" from start_kma_source_repair, for example
             "s1". Omit it to list every repair.
     """
-    path = f"{_v2(agent_id)}/sources/repair"
+    path = f"{kma_v2(agent_id)}/sources/repair"
     return await api.call("GET", path if repair_id is None else f"{path}/{repair_id}")
 
 
-@mcp.tool(annotations=CHANGES)
+@kma_build.tool(annotations=CHANGES)
 async def publish_kma_source_repair(
     agent_id: Id, repair_id: Id, perspective: str, model_sha256: str
 ) -> dict[str, Any]:
@@ -476,11 +491,12 @@ async def publish_kma_source_repair(
 
     Publish only when the KMA's owner has accepted the preview in the
     conversation. CrowdSmart refuses a candidate that changed after the
-    preview. When the domain has resolved cases, a refit starts at once to
-    learn from them again. The reply names the next step: for example, publish
+    preview. When the domain has resolved cases that are not practice cases, a
+    refit starts at once to learn from them again. The reply names the next step: for example, publish
     that refit with publish_kma_refit when it is ready, then start and publish
-    a revision to apply people's answers again. When the KMA's "counts" switch
-    is on, CrowdSmart publishes that refit itself.
+    a revision (start_kma_revision and publish_kma_revision, kma_learning
+    toolset) to apply people's answers again. When the KMA's "counts" switch
+    is on, CrowdSmart publishes that refit itself, if it passes its check.
 
     Args:
         agent_id: ID of a KMA you own.
@@ -489,11 +505,11 @@ async def publish_kma_source_repair(
         model_sha256: The "preview"."model_sha256" from get_kma_source_repair.
     """
     body = {"perspective": perspective, "model_sha256": model_sha256}
-    path = f"{_v2(agent_id)}/sources/repair/{repair_id}/publish"
+    path = f"{kma_v2(agent_id)}/sources/repair/{repair_id}/publish"
     return await api.call("POST", path, json=body)
 
 
-@mcp.tool(annotations=CHANGES)
+@kma_build.tool(annotations=CHANGES)
 async def publish_kma_refit(agent_id: Id, refit_id: Id) -> dict[str, Any]:
     """Publish a refit, for example the one that a source repair started.
 
@@ -501,17 +517,22 @@ async def publish_kma_refit(agent_id: Id, refit_id: Id) -> dict[str, Any]:
     readings run on CrowdSmart's worker. get_kma_builds shows each refit's
     "stage" and queues its readings: publish when the stage is "review". Before
     that, CrowdSmart refuses and gives the stage, and the refused call queues
-    the missing readings too. get_kma_build_record (kind "refit") shows the
-    refit in full, but queues nothing. When the KMA's "counts" switch is on,
+    the missing readings too. get_kma_build_record (kma_history toolset) shows
+    the refit in full, but queues nothing. When the KMA's "counts" switch is on,
     CrowdSmart publishes the refits that it starts itself (after an outcome, a
     correction or a source repair), and this call is then refused with stage
-    "published". These tools cannot start a refit. Publish only when the KMA's
-    owner has accepted the refit in the conversation. The reply is the
-    published refit, with its validation and model.
+    "published". A refit at stage "review" can still fail its check: its
+    counted tables must forecast the resolved cases at least as well as the
+    tables without the counts. Its "check"."passes" is then false and its
+    "validation" ends "fails: not published". CrowdSmart refuses to publish
+    such a refit here (error 409), holds it when the "counts" switch is on,
+    and offers no way round. These tools cannot start a refit. Publish only
+    when the KMA's owner has accepted the refit in the conversation. The reply
+    is the published refit, with its validation and model.
 
     Args:
         agent_id: ID of a KMA you own.
         refit_id: The refit, for example "r2", from get_kma_source_repair
-            ("next") or get_kma_history.
+            ("next") or get_kma_builds ("refits").
     """
-    return await api.call("POST", f"{_v2(agent_id)}/refit/{refit_id}/publish")
+    return await api.call("POST", f"{kma_v2(agent_id)}/refit/{refit_id}/publish")
