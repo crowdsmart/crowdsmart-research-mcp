@@ -1,5 +1,5 @@
 """What the tool modules share: API calls and errors, the key's account, safety hints,
-the path-ID type and the citation shape."""
+the path-ID type, the KMA paths and the citation shape."""
 
 import os
 from typing import Annotated, Any, cast
@@ -27,6 +27,24 @@ CHANGES = ToolAnnotations(read_only_hint=False, destructive_hint=True)
 QUEUES = ToolAnnotations(
     read_only_hint=False, destructive_hint=False, idempotent_hint=True
 )
+
+# A day, as YYYY-MM-DD. An empty or partial value is refused here: the API takes an empty
+# as-of day as no day, and would give an ordinary answer.
+Day = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
+
+# The KMA domains, and the routes of one KMA: the earlier ones and the current (v2) ones.
+DOMAINS = "/api/kma/v2/domains"
+
+
+def kma(agent_id: str) -> str:
+    """The path of a KMA's own routes."""
+    return f"/api/knowledge-agents/{agent_id}/kma"
+
+
+def kma_v2(agent_id: str) -> str:
+    """The path of a KMA's current (v2) routes."""
+    return f"{kma(agent_id)}/v2"
+
 
 # An ID that goes into a URL path: a UUID, or a KMA domain, case or build ID.
 # Letters, digits, hyphens and underscores only, so an ID cannot change the path,
@@ -80,20 +98,29 @@ def citations(
 ) -> list[dict[str, Any]]:
     """The citations of an answer or a Jam response: [n] in the text is citation n.
 
-    verbose adds the passage's chunk_id and its retrieval scores.
+    The document's name is "source" in a Knowledge Agent's citation, and "document"
+    in the citation of a KMA that answers a Jam from its model. A citation of a claim
+    from a Jam keeps its "jam_claim": it has no document. verbose adds the passage's chunk_id and its retrieval scores, with the marks of
+    a passage found by a title or phrase match ("found_by", "ranked_by_boost",
+    "similarity_is") when CrowdSmart gives them.
     """
     result: list[dict[str, Any]] = []
     for citation in raw or []:
         item = {
             "index": citation.get("index"),
-            "document": citation.get("source"),
+            "document": citation.get("source") or citation.get("document"),
             "document_id": citation.get("document_id"),
             "excerpt": citation.get("excerpt"),
         }
+        if citation.get("jam_claim"):
+            item["jam_claim"] = citation["jam_claim"]
         if verbose:
             item["chunk_id"] = citation.get("chunk_id")
             item["similarity"] = citation.get("similarity")
             item["relevance_probability"] = citation.get("relevance_probability")
+            for key in ("found_by", "ranked_by_boost", "similarity_is"):
+                if key in citation:
+                    item[key] = citation[key]
         result.append(item)
     return result
 

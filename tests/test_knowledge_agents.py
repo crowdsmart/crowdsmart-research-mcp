@@ -219,6 +219,29 @@ async def test_update_knowledge_agent_sends_only_the_settings_given(api: FakeApi
     }
 
 
+async def test_update_knowledge_agent_sets_the_causal_map_settings(api: FakeApi):
+    routes, requests = api
+    reply = {
+        "kar": {"observations": True, "type_gains": False, "applied": "rereading"},
+        "success": True,
+    }
+    routes["PATCH", f"{AGENTS}/a1/settings"] = ok(reply)
+
+    result = await call_tool(
+        "update_knowledge_agent",
+        agent_id="a1",
+        kar_observations=True,
+        kar_type_gains=False,
+    )
+
+    # false is a setting, so it is sent; only a setting left out is not.
+    assert sent(requests, "PATCH", f"{AGENTS}/a1/settings") == {
+        "kar_observations": True,
+        "kar_type_gains": False,
+    }
+    assert result.structured_content == reply
+
+
 async def test_set_knowledge_agent_visibility_acts_as_you(api: FakeApi):
     routes, requests = api
     routes["PATCH", f"{AGENTS}/a1/visibility"] = ok({"visibility": "community"})
@@ -260,6 +283,7 @@ async def test_ask_knowledge_agent_returns_answer_citations_and_confidence(
             "generation_source": "open_weight_api",
             "knowledge_source": None,
             "evidence": {"mode": "evidence_v4", "parsed": True, "sentences": []},
+            "notices": [],
         }
     )
 
@@ -267,9 +291,9 @@ async def test_ask_knowledge_agent_returns_answer_citations_and_confidence(
         "ask_knowledge_agent", agent_id="a1", question="What is a frame?"
     )
 
+    # No max_chunks: CrowdSmart then uses its own default.
     assert sent(requests, "POST", f"{AGENTS}/a1/query") == {
-        "question": "What is a frame?",
-        "max_chunks": 5,
+        "question": "What is a frame?"
     }
     assert result.structured_content == {
         "answer": "A frame groups slots [1]. Frames suit narrow domains.",
@@ -364,6 +388,136 @@ async def test_ask_knowledge_agent_verbose_keeps_evidence_passages_and_settings(
     assert content["interaction_id"] == "i1"
 
 
+def keyword_citations() -> list[dict[str, object]]:
+    """Two passages found by a title or phrase match, as _build_citations returns them."""
+    return [
+        {  # its cosine was measured, so "similarity" is the cosine
+            "index": 1,
+            "source": "kr.pdf",
+            "excerpt": "kr | Part 1 of 3: A frame groups slots...",
+            "similarity": 0.41,
+            "document_id": "d1",
+            "chunk_id": "c1",
+            "found_by": "title",
+            "ranked_by_boost": 0.55,
+            "download_url": "/api/knowledge-agents/a1/documents/d1/download",
+            "relevance_probability": 0.3,
+        },
+        {  # no cosine could be measured: "similarity" is the boost, and says so
+            "index": 2,
+            "source": "kr.pdf",
+            "excerpt": "kr | Part 2 of 3: Slots hold values...",
+            "similarity": 0.45,
+            "document_id": "d1",
+            "chunk_id": "c2",
+            "found_by": "phrase",
+            "ranked_by_boost": 0.45,
+            "similarity_is": "keyword_boost",
+            "download_url": "/api/knowledge-agents/a1/documents/d1/download",
+        },
+    ]
+
+
+async def test_ask_knowledge_agent_verbose_marks_a_passage_found_by_keyword(
+    api: FakeApi,
+):
+    routes, _ = api
+    routes["POST", f"{AGENTS}/a1/query"] = ok(
+        {
+            "answer": "A frame groups slots [1][2].",
+            "citations": keyword_citations(),
+            "confidence": 0.41,
+            "generation_source": "open_weight_api",
+            "effective_config": {"confidence_is": "cosine", "neighbours": 2},
+        }
+    )
+
+    result = await call_tool(
+        "ask_knowledge_agent", agent_id="a1", question="Frames?", verbose=True
+    )
+
+    assert result.structured_content is not None
+    first, second = result.structured_content["citations"]
+    assert first == {
+        "index": 1,
+        "document": "kr.pdf",
+        "document_id": "d1",
+        "excerpt": "kr | Part 1 of 3: A frame groups slots...",
+        "chunk_id": "c1",
+        "similarity": 0.41,
+        "relevance_probability": 0.3,
+        "found_by": "title",
+        "ranked_by_boost": 0.55,
+    }
+    assert second["similarity"] == 0.45
+    assert second["similarity_is"] == "keyword_boost"
+    assert second["ranked_by_boost"] == 0.45
+
+
+async def test_ask_knowledge_agent_keeps_who_made_a_cited_jam_claim(api: FakeApi):
+    routes, _ = api
+    # An accepted claim as kar_jam.shown gives it to an answer.
+    claim = {
+        "id": "k1",
+        "origin": "person",
+        "by": "Grace Hopper",
+        "jam": {"id": "j1", "title": "Rates"},
+        "quote": "Higher rates slow lending",
+        "claim_type": "mechanism",
+        "kind": "claimed mechanism",
+        "source": "their own knowledge",
+        "submitted_at": "2026-11-20T10:00:00Z",
+    }
+    routes["POST", f"{AGENTS}/a1/query"] = ok(
+        {
+            "answer": "Higher rates slow lending [1].",
+            "citations": [
+                {
+                    "index": 1,
+                    "source": "Jam claim: Grace Hopper",
+                    "excerpt": "Higher rates slow lending",
+                    "similarity": 0.62,
+                    "document_id": None,
+                    "chunk_id": "jam:k1",
+                    "jam_claim": claim,
+                }
+            ],
+            "confidence": 0.6,
+            "generation_source": "open_weight_api",
+        }
+    )
+
+    result = await call_tool("ask_knowledge_agent", agent_id="a1", question="Rates?")
+
+    assert result.structured_content is not None
+    assert result.structured_content["citations"] == [
+        {
+            "index": 1,
+            "document": "Jam claim: Grace Hopper",
+            "document_id": None,
+            "excerpt": "Higher rates slow lending",
+            "jam_claim": claim,
+        }
+    ]
+
+
+async def test_ask_knowledge_agent_passes_on_the_refusal_of_a_learning_agent(
+    api: FakeApi,
+):
+    routes, requests = api
+    routes["POST", f"{AGENTS}/a1/query"] = httpx2.Response(
+        422,
+        json={
+            "detail": "Supply learning_request_key for a durable learned-model query"
+        },
+    )
+
+    result = await call_tool("ask_knowledge_agent", agent_id="a1", question="Rates?")
+
+    assert "422: Supply learning_request_key" in error_text(result)
+    assert "learning_request_key" not in sent(requests, "POST", f"{AGENTS}/a1/query")
+
+
 async def test_ask_knowledge_agent_verbose_reports_absent_details_as_null(
     api: FakeApi,
 ):
@@ -383,11 +537,185 @@ async def test_ask_knowledge_agent_verbose_reports_absent_details_as_null(
 
     assert result.structured_content is not None
     content = result.structured_content
-    assert content["passages"] == {"requested": 5, "returned": 0}
+    assert content["passages"] == {"requested": "default", "returned": 0}
     assert content["evidence"] is None
     assert content["decision_trace"] is None
     assert content["effective_config"] is None
     assert content["interaction_id"] is None
+
+
+AS_OF_NOTICE = (
+    "Answered as of 30 June 2026, from the 2 of this KA's 5 documents published on or "
+    + "before that date. 1 was published later and 2 have no publication date; none of "
+    + "those was read. Sentences without a citation are the model's reasoning and are "
+    + "not limited to that date."
+)
+
+
+async def test_an_as_of_answer_with_no_dated_document_shows_its_notice(api: FakeApi):
+    routes, _ = api
+    nothing_read = (
+        "No document of this Knowledge Agent has a publication date on or before that "
+        + "day, so nothing was read and no model was called."
+    )
+    notice = (
+        "Answered as of 1 January 2020, from the 0 of this KA's 5 documents published "
+        + "on or before that date. 3 were published later and 2 have no publication "
+        + "date; none of those was read. Sentences without a citation are the model's "
+        + "reasoning and are not limited to that date."
+    )
+    routes["POST", f"{AGENTS}/a1/query"] = ok(
+        {
+            "answer": nothing_read,
+            "citations": [],
+            "confidence": 0.0,
+            "generation_source": "none",
+            "decision_trace": {"reason": "no_document_admitted", "degraded": False},
+            "effective_config": {"as_of": {"as_of": "2020-01-01"}},
+            "notices": [notice],
+        }
+    )
+
+    result = await call_tool(
+        "ask_knowledge_agent", agent_id="a1", question="Rates?", as_of="2020-01-01"
+    )
+
+    assert result.structured_content == {
+        "answer": nothing_read,
+        "citations": [],
+        "confidence": 0.0,
+        "generation_source": "none",
+        "knowledge_source": "documents",
+        "notices": [notice],
+    }
+
+
+async def test_ask_knowledge_agent_as_of_sends_the_day_and_shows_the_notice(
+    api: FakeApi,
+):
+    routes, requests = api
+    as_of = {"as_of": "2026-06-30", "counts": {"admitted": 2, "undated": 2}}
+    routes["POST", f"{AGENTS}/a1/query"] = ok(
+        {
+            "answer": "Rates held [1].",
+            "citations": [],
+            "confidence": 0.7,
+            "generation_source": "open_weight_api",
+            "knowledge_source": None,
+            "effective_config": {"as_of": as_of},
+            "notices": [AS_OF_NOTICE],
+        }
+    )
+
+    result = await call_tool(
+        "ask_knowledge_agent", agent_id="a1", question="Rates?", as_of="2026-06-30"
+    )
+
+    assert sent(requests, "POST", f"{AGENTS}/a1/query") == {
+        "question": "Rates?",
+        "as_of": "2026-06-30",
+    }
+    assert result.structured_content == {
+        "answer": "Rates held [1].",
+        "citations": [],
+        "confidence": 0.7,
+        "generation_source": "open_weight_api",
+        "knowledge_source": "documents",
+        "notices": [AS_OF_NOTICE],
+    }
+
+
+async def test_ask_knowledge_agent_verbose_keeps_the_as_of_record(api: FakeApi):
+    routes, _ = api
+    as_of = {"as_of": "2026-06-30", "admitted_sha256": "a" * 64, "set_sha256": "s" * 64}
+    routes["POST", f"{AGENTS}/a1/query"] = ok(
+        {
+            "answer": "No document of this Knowledge Agent has a publication date...",
+            "citations": [],
+            "confidence": 0.0,
+            "generation_source": "none",
+            "effective_config": {"as_of": as_of},
+            "notices": [AS_OF_NOTICE],
+        }
+    )
+
+    result = await call_tool(
+        "ask_knowledge_agent",
+        agent_id="a1",
+        question="Rates?",
+        as_of="2026-06-30",
+        verbose=True,
+    )
+
+    content = result.structured_content
+    assert content is not None
+    assert content["effective_config"] == {"as_of": as_of}
+    assert content["notices"] == [AS_OF_NOTICE]
+
+
+async def test_list_document_dates_returns_each_documents_date(api: FakeApi):
+    routes, requests = api
+    dates = {
+        "agent_id": "a1",
+        "documents": [
+            {
+                "document": "d1",
+                "published": "2026-03",
+                "date_precision": "month",
+                "counts_as": "2026-03-31",
+                "source": "owner",
+            },
+            {"document": "d2", "why": "no publication date is stated for its text"},
+        ],
+        "dated": 1,
+        "undated": 1,
+    }
+    routes["GET", f"{AGENTS}/a1/document-dates"] = ok(dates)
+
+    result = await call_tool("list_document_dates", agent_id="a1")
+
+    assert [r.url.path for r in requests] == [f"{AGENTS}/a1/document-dates"]
+    assert result.structured_content == dates
+
+
+@pytest.mark.parametrize("published", ["2026-03-14", "2026-03", "2026", None])
+async def test_set_document_publication_date_sends_the_date_and_the_reason(
+    api: FakeApi, published: str | None
+):
+    routes, requests = api
+    path = f"{AGENTS}/a1/documents/d1/date"
+    stated = {"document": "d1", "published": published, "source": "owner"}
+    routes["POST", path] = ok(stated)
+
+    result = await call_tool(
+        "set_document_publication_date",
+        agent_id="a1",
+        document_id="d1",
+        published=published,
+        reason="the date on the report's cover",
+    )
+
+    assert sent(requests, "POST", path) == {
+        "published": published,
+        "reason": "the date on the report's cover",
+    }
+    assert result.structured_content == stated
+
+
+async def test_set_document_publication_date_never_withdraws_by_omission(
+    api: FakeApi,
+):
+    _, requests = api
+
+    result = await call_tool(
+        "set_document_publication_date",
+        agent_id="a1",
+        document_id="d1",
+        reason="r",
+    )
+
+    assert result.is_error
+    assert requests == []
 
 
 async def test_ask_knowledge_agent_sends_the_api_name_of_a_mode(api: FakeApi):
@@ -566,7 +894,14 @@ async def test_upload_document_reports_a_file_it_cannot_read(
 
 async def test_add_text_document_sends_text_and_source(api: FakeApi):
     routes, requests = api
-    created = {"success": True, "document_id": "d9", "title": "Note", "chunk_count": 1}
+    created = {
+        "success": True,
+        "document_id": "d9",
+        "title": "Note",
+        "chunk_count": 1,
+        "published": "2026-03-14",
+        "published_note": None,
+    }
     routes["POST", f"{AGENTS}/a1/text"] = ok(created)
 
     result = await call_tool(
@@ -575,6 +910,7 @@ async def test_add_text_document_sends_text_and_source(api: FakeApi):
         title="Note",
         text="Body",
         source_url="https://example.com/note",
+        timestamp="2026-03-14",
     )
 
     assert sent(requests, "POST", f"{AGENTS}/a1/text") == {
@@ -582,7 +918,7 @@ async def test_add_text_document_sends_text_and_source(api: FakeApi):
         "text": "Body",
         "source_url": "https://example.com/note",
         "author": None,
-        "timestamp": None,
+        "timestamp": "2026-03-14",
         "source_type": None,
     }
     assert result.structured_content == created
@@ -652,3 +988,191 @@ async def test_tools_refuse_a_missing_route_cleanly(api: FakeApi):
     assert error_text(result).endswith(
         "CrowdSmart API error 404: Knowledge Agent not found"
     )
+
+
+def arrow(**fields: object) -> dict[str, object]:
+    """One arrow of a causal map as kar_service._arrow gives it."""
+    return {
+        "source": "rates",
+        "target": "lending",
+        "sign": "-",
+        "sentence": "Higher rates reduce lending",
+        "source_name": "rates",
+        "target_name": "lending",
+        "for": 3,
+        "against": 0,
+        "observers_for": 2,
+        "observers_against": 0,
+        "hedged": 0,
+        "strength": 0.75,
+        "kinds": [{"type": "asserted", "text": "assertion", "claims": 3}],
+        "documents": ["d1"],
+        "citations": [
+            {
+                "id": "1",
+                "document_id": "d1",
+                "filename": "kr.pdf",
+                "location": {"kind": "passage", "index": 4},
+                "quote": "Higher rates slow lending",
+                "claim_type": "asserted",
+                "kind": "assertion",
+            }
+        ],
+        **fields,
+    }
+
+
+async def test_get_knowledge_agent_causal_map_leaves_out_the_drawing_data(
+    api: FakeApi,
+):
+    routes, _ = api
+    # kar_service.causal_map: the arrows, and the same arrows again as a graph.
+    causal_map = {
+        "agent_id": "a1",
+        "status": {
+            "documents": 2,
+            "read": 2,
+            "queued": 0,
+            "failed": 0,
+            "built_at": "t",
+        },
+        "note": "Arrows are causal claims KAR read in the documents...",
+        "strength_note": "Strength measures how strongly and how often...",
+        "settings": {"observations": False, "type_gains": False},
+        "jam_arrows": [],
+        "jam_note": "",
+        "settings_note": "An arrow's kind is what its documents claim...",
+        "observation_note": "",
+        "concepts": [{"key": "rates", "name": "rates", "arrows": 1, "documents": 1}],
+        "arrows": [arrow()],
+        "groups": [["rates", "lending"]],
+        "graph": {"title": "Causal map", "nodes": [], "edges": [{"basis": ["..."]}]},
+    }
+    routes["GET", f"{AGENTS}/a1/kar/structure"] = ok(causal_map)
+
+    result = await call_tool("get_knowledge_agent_causal_map", agent_id="a1")
+
+    del causal_map["graph"]
+    assert result.structured_content == causal_map
+
+
+async def test_get_answer_claims_sends_each_citations_number_and_passage(
+    api: FakeApi,
+):
+    routes, requests = api
+    behind = {
+        "agent_id": "a1",
+        "read": True,
+        "note": "Arrows are causal claims KAR read in the documents...",
+        "strength_note": "Strength measures how strongly and how often...",
+        "cited": [arrow(answer_citations=[1])],
+        "elsewhere": [],
+        "elsewhere_allowed": True,
+    }
+    routes["POST", f"{AGENTS}/a1/kar/behind"] = ok(behind)
+
+    result = await call_tool(
+        "get_answer_claims",
+        agent_id="a1",
+        question="Do rates slow lending?",
+        # A verbose answer's citations, passed whole.
+        citations=[
+            {
+                "index": 1,
+                "document": "kr.pdf",
+                "document_id": "d1",
+                "excerpt": "Higher rates slow lending...",
+                "chunk_id": "c4",
+                "similarity": 0.8,
+            }
+        ],
+    )
+
+    assert sent(requests, "POST", f"{AGENTS}/a1/kar/behind") == {
+        "question": "Do rates slow lending?",
+        "citations": [{"index": 1, "chunk_id": "c4"}],
+    }
+    assert result.structured_content == behind
+
+
+async def test_get_answer_claims_of_an_as_of_answer_names_its_document_set(
+    api: FakeApi,
+):
+    routes, requests = api
+    routes["POST", f"{AGENTS}/a1/kar/behind"] = ok(
+        {"agent_id": "a1", "read": True, "as_of": "2026-06-30", "admitted_documents": 2}
+    )
+
+    result = await call_tool(
+        "get_answer_claims",
+        agent_id="a1",
+        question="Rates?",
+        citations=[],
+        document_set="5" * 64,
+    )
+
+    assert sent(requests, "POST", f"{AGENTS}/a1/kar/behind")["document_set"] == "5" * 64
+    assert result.structured_content is not None
+    assert result.structured_content["as_of"] == "2026-06-30"
+
+
+@pytest.mark.parametrize("document_set", ["", "not-a-digest"])
+async def test_get_answer_claims_refuses_what_is_not_a_document_set(
+    api: FakeApi, document_set: str
+):
+    _, requests = api
+
+    # CrowdSmart takes an empty set as none, and would answer from today's map.
+    result = await call_tool(
+        "get_answer_claims",
+        agent_id="a1",
+        question="q",
+        citations=[],
+        document_set=document_set,
+    )
+
+    assert result.is_error
+    assert requests == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "method", "path", "status", "detail"),
+    [
+        (
+            "get_knowledge_agent_causal_map",
+            {"agent_id": "a1"},
+            "GET",
+            f"{AGENTS}/a1/kar/structure",
+            403,
+            "Not authorized to access this knowledge agent",
+        ),
+        (
+            "get_answer_claims",
+            {
+                "agent_id": "a1",
+                "question": "q",
+                "citations": [],
+                "document_set": "0" * 64,
+            },
+            "POST",
+            f"{AGENTS}/a1/kar/behind",
+            404,
+            "This Knowledge Agent has no such recorded document set",
+        ),
+    ],
+)
+async def test_a_causal_map_tool_passes_on_crowdsmarts_refusal(
+    api: FakeApi,
+    tool: str,
+    arguments: dict[str, object],
+    method: str,
+    path: str,
+    status: int,
+    detail: str,
+):
+    routes, _ = api
+    routes[method, path] = httpx2.Response(status, json={"detail": detail})
+
+    result = await call_tool(tool, **arguments)
+
+    assert error_text(result).endswith(f"CrowdSmart API error {status}: {detail}")

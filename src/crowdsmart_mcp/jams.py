@@ -2,27 +2,34 @@
 
 A Jam asks its participants to respond to prompts, then to review each other's responses.
 These tools run a Jam the way the current app does: the Jam Builder's plan creates a
-draft, and launch opens it. Knowledge Agents then take part in the background, and people
-take part in the app. These tools act as the owner of the API key, and only a Jam's
-creator can launch it or add agents.
+draft, and launch opens it. Knowledge Agents then take part in the background: they
+answer the prompts in order, each prompt after every review of the one before. People
+take part in the app, or the key's owner with submit_jam_response. These tools act as
+the owner of the API key, and only a Jam's creator can launch it, invite people, add
+agents or carry its agents on when they stop.
 """
 
 import asyncio
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 
 from crowdsmart_mcp import api
-from crowdsmart_mcp.api import ADDS, READS, Id
-from crowdsmart_mcp.app import mcp
+from crowdsmart_mcp.api import ADDS, READS, Day, Id
+from crowdsmart_mcp.app import jams
 
 
-@mcp.tool(annotations=READS)
+@jams.tool(annotations=READS)
 async def list_jams(community_id: str | None = None) -> dict[str, Any]:
-    """List the active Jams you can see: those you created, those you take part in, and public ones.
+    """List the active Jams you can see: those you created, those you take part in, and those you can join.
 
-    "relation" is "created", "contributing", "public" (you can join) or
-    "invited_pending". Your own drafts are not listed until you launch them.
+    "relation" is "created", "contributing", "public" or "invited_pending".
+    "public" covers every other listed Jam: one that anyone can join ("public"
+    is true), one that you were invited to, and one of a community of yours.
+    The other Jam tools refuse a Jam of your community whose "public" is false
+    unless you were invited to it (error 403). Your own drafts are not listed
+    until you launch them.
 
     Args:
         community_id: Only the Jams of this community, from list_my_communities.
@@ -47,13 +54,15 @@ def _jam_summary(jam: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@mcp.tool(annotations=READS)
+@jams.tool(annotations=READS)
 async def get_jam(jam_id: Id) -> dict[str, Any]:
     """Show a Jam: its description, status and prompts in order.
 
     Each prompt shows whether it asks for a probability, and the shortest reasoning
-    it accepts. The Jam's creator also sees its invitees and the agents chosen
-    for the draft ("agent_ids").
+    it accepts. "as_of" is the day that the Jam's Knowledge Agents answer as of,
+    or null: they then answer only from their documents published on or before
+    it. The Jam's creator also sees its invitees and the agents chosen for the
+    draft ("agent_ids").
 
     Args:
         jam_id: Jam ID, from list_jams or create_jam.
@@ -70,6 +79,7 @@ async def get_jam(jam_id: Id) -> dict[str, Any]:
         "description": jam["description"],
         "status": jam["status"],
         "creator_name": jam.get("creator_name"),
+        "as_of": jam.get("as_of"),
         "prompts": [
             {
                 "order": prompt["order_index"],
@@ -103,7 +113,7 @@ class JamMaterial(TypedDict):
     content: str
 
 
-@mcp.tool(annotations=ADDS)
+@jams.tool(annotations=ADDS)
 async def create_jam(
     title: str,
     prompts: list[JamPrompt],
@@ -117,6 +127,7 @@ async def create_jam(
     agent_ids: list[str] | None = None,
     public: bool = False,
     community_id: str | None = None,
+    as_of: Day | None = None,
 ) -> dict[str, Any]:
     """Create a draft Jam from a plan. Nothing is sent until you launch it with launch_jam.
 
@@ -125,11 +136,16 @@ async def create_jam(
     reasoning. A "reasoning", "qualitative" or "evaluation" prompt asks for
     reasoning only. Seed reasons are example ideas that participants review
     from the start. The result has the draft's green_room_url, where you can
-    review and edit it in the app.
+    review and edit it in the app. If the result has "warnings", show them: a
+    warning can mean that part of the plan, for example its prompts, was not
+    stored.
 
     A Jam can have Knowledge Agents only: give agent_ids and no invite_emails.
-    Knowledge Agents answer only the first prompt, so give a Jam of agents one
-    prompt, and use one Jam for each question.
+    Knowledge Agents answer every prompt in order: each prompt starts when
+    every review of the one before is in, so each prompt adds model calls.
+    With as_of, the Jam's Knowledge Agents answer only from their documents
+    published on or before that day, and abstain when they have none:
+    get_jam_responses then gives each response's notices.
 
     Args:
         title: The Jam's title.
@@ -145,6 +161,8 @@ async def create_jam(
             or list_knowledge_agents. They start when the Jam launches.
         public: Whether anyone can find and join the Jam.
         community_id: The Jam's community, from list_my_communities.
+        as_of: A day, as YYYY-MM-DD: the Jam's Knowledge Agents answer as of
+            that day. Omit it for a Jam with no such limit.
     """
     user = await api.me()
     plan = {
@@ -169,6 +187,8 @@ async def create_jam(
         "is_public": public,
         "community_id": community_id,
     }
+    if as_of is not None:
+        plan["as_of"] = as_of
     body = {"plan": plan, "creator_id": user["user_id"]}
     return await api.call("POST", "/api/jams/build-from-plan", json=body)
 
@@ -182,16 +202,21 @@ async def _jam_you_created(jam_id: str, action: str) -> dict[str, Any]:
     return jam
 
 
-@mcp.tool(annotations=ADDS)
+@jams.tool(annotations=ADDS)
 async def launch_jam(jam_id: Id, send_invitations: bool = True) -> dict[str, Any]:
     """Launch a draft Jam you created. This cannot be undone.
 
     The Jam becomes active, and each invitee gets an invitation email. You, the
     creator, are always invited too, and also get the email. Its Knowledge
     Agents start in the background: every agent responds to the first prompt,
-    then reviews the other responses. An agent whose documents do not cover the
-    prompt abstains, unless it allows general-knowledge backfill. Follow them
-    with get_jam_results. Check the draft with get_jam first.
+    then reviews the other responses, and they go on to the next prompt when
+    every review is in. An agent whose documents do not cover a prompt
+    abstains, unless it allows general-knowledge backfill. A KMA in a Jam that
+    was started on a case of its domain answers the case's question from its
+    model, not from its documents. Follow the agents with get_jam_results.
+    Check the draft with get_jam first. Launch a Jam only when the user asks
+    for it in the conversation. When Jams share agents, launch one and wait for
+    its agents before you launch the next.
 
     Args:
         jam_id: ID of a draft Jam you created.
@@ -212,13 +237,13 @@ async def launch_jam(jam_id: Id, send_invitations: bool = True) -> dict[str, Any
     return await api.call("POST", f"/api/jams/{jam_id}/launch", json=body)
 
 
-@mcp.tool(annotations=ADDS)
+@jams.tool(annotations=ADDS)
 async def add_agents_to_jam(jam_id: Id, agent_ids: list[str]) -> dict[str, Any]:
     """Have Knowledge Agents take part in an active Jam you created.
 
     The agents start in the background, as at a launch: every agent responds to
-    the first prompt, then reviews the other responses. Follow them with
-    get_jam_results.
+    the first prompt, then reviews the other responses, and they go on through
+    the prompts in order. Follow them with get_jam_results.
 
     Args:
         jam_id: ID of an active Jam you created.
@@ -229,7 +254,7 @@ async def add_agents_to_jam(jam_id: Id, agent_ids: list[str]) -> dict[str, Any]:
     return await api.call("POST", path, json={"agent_ids": agent_ids})
 
 
-@mcp.tool(annotations=READS)
+@jams.tool(annotations=READS)
 async def get_jam_results(jam_id: Id) -> dict[str, Any]:
     """Show a Jam's results: participation, mean probabilities and top ideas.
 
@@ -237,9 +262,14 @@ async def get_jam_results(jam_id: Id) -> dict[str, Any]:
     participants (people and agents), the participants who responded, the
     responses, the reviewers and the reviews. An agent that fails or abstains
     adds nothing. To follow your agents, compare the author_id of each response
-    in get_jam_responses with the agent IDs you gave. "prompts" gives
-    each prompt's number of responses and, for a prediction prompt, the mean
-    probability. "top_ideas" are the five most relevant responses.
+    in get_jam_responses with the agent IDs you gave. If the counts stand
+    still before every prompt is answered and reviewed, the agents may have
+    stopped: a review that failed twice holds every agent of the Jam at that
+    step, and a restart of CrowdSmart's service ends their work where it was.
+    carry_on_jam_agents takes them on from there.
+    "prompts" gives each prompt's number of responses and, for a prediction
+    prompt, the mean probability. "top_ideas" are the five most relevant
+    responses.
 
     Args:
         jam_id: Jam ID.
@@ -249,19 +279,27 @@ async def get_jam_results(jam_id: Id) -> dict[str, Any]:
 
 def _response(proposition: dict[str, Any]) -> dict[str, Any]:
     metadata: dict[str, Any] = proposition.get("metadata") or {}
-    return {
+    generation: dict[str, Any] = metadata.get("generation_metadata") or {}
+    # CrowdSmart stores every seed with the placeholder 0.5, which nobody stated.
+    seed = proposition.get("is_seed") or proposition.get("participant_type") == "seed"
+    response = {
         "id": proposition["proposition_id"],
         "prompt_order": proposition["prompt_order"],
         "author": proposition["contributor_name"],
         "author_id": proposition.get("contributor_id"),
         "author_type": proposition.get("participant_type"),
-        "probability": proposition.get("contributor_rating"),
+        "probability": None if seed else proposition.get("contributor_rating"),
         "text": proposition["text"],
         "citations": api.citations(metadata.get("citations")),
     }
+    if generation.get("notices"):
+        response["notices"] = generation["notices"]
+    if generation.get("as_of"):
+        response["as_of"] = generation["as_of"]
+    return response
 
 
-@mcp.tool(annotations=READS)
+@jams.tool(annotations=READS)
 async def get_jam_responses(
     jam_id: Id, prompt_order: int | None = None
 ) -> dict[str, Any]:
@@ -270,8 +308,15 @@ async def get_jam_responses(
     Use it to see what each Knowledge Agent said. "author_id" is the agent's ID.
     A citation such as [1] in the text is citation 1 of the response: read its
     document with read_document(author_id, document_id). The seed ideas of the
-    Jam's plan have the author_type "seed". "probability" is the author's
-    estimate, for a prediction prompt.
+    Jam's plan have the author_type "seed" and no probability. "probability" is
+    the author's estimate, for a prediction prompt. A response that an agent
+    wrote as of a day has "notices", for example how many documents it left
+    out, and "as_of": the day, the counts and the digests of the documents it
+    could read. Show each notice with the response. A KMA that answers a
+    case's question from its model cites the case's evidence, which can be a
+    document of another KMA of the domain: read_document then finds no such
+    document under the author. A citation with no document_id is a claim from
+    a Jam, not a document.
 
     Args:
         jam_id: Jam ID.
@@ -282,3 +327,121 @@ async def get_jam_responses(
     )
     result = await api.call("GET", f"/api/jams/{jam_id}/propositions", params=params)
     return {"responses": [_response(p) for p in result["propositions"]]}
+
+
+@jams.tool(annotations=ADDS)
+async def carry_on_jam_agents(jam_id: Id) -> dict[str, Any]:
+    """Take a Jam's agents on from where they stopped. For the Jam's creator.
+
+    The agents' work on a Jam can stop before it is finished. A review that
+    failed twice holds every agent at that review step, since the next prompt
+    waits for every review. A restart of CrowdSmart's service ends their work
+    wherever it was. A KMA's second answer in a Jam on a case can also wait
+    for readings on CrowdSmart's worker longer than the Jam waits for it. This
+    does, in the background, what is left: the answers not given or the
+    reviews not made on the prompt the agents stand at, then the prompts after
+    it. That makes model calls. No agent is asked twice.
+
+    The reply's "step" is "answer" or "review", and "waiting" lists the agents
+    that it waits for, each with the reason where one is recorded ("why" or
+    "error"). An agent whose reason says that readings are still waiting for
+    the worker has not failed: carry the Jam on again a little later. Follow
+    the agents with get_jam_results. CrowdSmart refuses a Jam in which no
+    agent took part (error 404), a Jam whose agents have nothing left to do,
+    and a Jam whose agents are working now (both error 409).
+
+    Args:
+        jam_id: ID of a Jam you created whose agents have stopped.
+    """
+    return await api.call("POST", f"/api/jams/{jam_id}/carry-on-agents")
+
+
+@jams.tool(annotations=ADDS)
+async def invite_to_jam(jam_id: Id, emails: list[str]) -> dict[str, Any]:
+    """Invite people to a Jam you created, by email, after it was made.
+
+    For a draft, the people join its invitees and get their email at launch.
+    For a launched Jam, CrowdSmart enrols them and emails them at once, and it
+    emails again anyone named here who was invited before. Invite only the
+    people the user names: this sends them email. CrowdSmart refuses a closed
+    Jam (error 409).
+
+    Args:
+        jam_id: ID of a Jam you created.
+        emails: The email addresses of the people to invite.
+    """
+    return await api.call("POST", f"/api/jams/{jam_id}/invite", json={"emails": emails})
+
+
+@jams.tool(annotations=ADDS)
+async def submit_jam_response(
+    jam_id: Id,
+    prompt_order: int,
+    text: str,
+    probability: Annotated[float, Field(ge=0, le=1)] | None = None,
+) -> dict[str, Any]:
+    """Give your own response to one prompt of a Jam: your reasoning and, for a prediction prompt, your probability.
+
+    The response is recorded under the name of the API key's owner, and the
+    other participants review it. Submit only the reasoning and the
+    probability that the user gave in the conversation, in the user's words:
+    never an answer of your own. Each call adds a response, and a response
+    cannot be changed or withdrawn here, so do not send one twice. You must be
+    able to take part in the Jam: its creator, an invitee, or anyone for a
+    public Jam.
+
+    Args:
+        jam_id: Jam ID.
+        prompt_order: The prompt's "order" in get_jam (the first is 0).
+        text: The reasoning, at least as long as the prompt's
+            "min_reasoning_length".
+        probability: The probability, from 0 to 1, for a prompt that requires
+            one ("requires_probability" in get_jam). Omit it for the others.
+    """
+    user, questions = await asyncio.gather(
+        api.me(), api.call("GET", f"/api/jams/{jam_id}/questions")
+    )
+    prompt = next(
+        (q for q in questions["questions"] if q["order_index"] == prompt_order), None
+    )
+    if prompt is None:
+        raise ToolError(
+            f"Jam {jam_id} has no prompt {prompt_order}. Find its prompts with get_jam."
+        )
+    asks_probability: bool = prompt["require_probability"]
+    if asks_probability and probability is None:
+        raise ToolError(
+            f"Prompt {prompt_order} asks for a probability: give the user's, from 0 to 1."
+        )
+    if not asks_probability and probability is not None:
+        raise ToolError(
+            f"Prompt {prompt_order} asks for reasoning only: leave the probability out."
+        )
+    # A response cannot be withdrawn, so an empty one is refused whatever the prompt allows.
+    shortest: int = max(prompt.get("min_reasoning_length") or 0, 1)
+    if len(text.strip()) < shortest:
+        raise ToolError(
+            f"Prompt {prompt_order} needs reasoning of at least {shortest} characters."
+        )
+    # The body that the app's response form sends.
+    body: dict[str, Any] = {
+        "jam_id": jam_id,
+        "template_id": jam_id,
+        "user_id": user["user_id"],
+        "user_name": user["name"],
+        "user_email": user["email"],
+        "reasoning_text": text,
+        "question_order": prompt["order_index"],
+        "question_id": prompt["id"],
+        "question_text": prompt["text"],
+        "is_qualitative_only": not asks_probability,
+    }
+    if asks_probability:
+        body["probability_estimate"] = probability
+    result = await api.call("POST", "/api/user-responses/submit", json=body)
+    return {
+        "id": result["proposition_id"],
+        "prompt_order": prompt_order,
+        "probability": probability,
+        "author": user["name"],
+    }

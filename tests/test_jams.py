@@ -1,5 +1,6 @@
 """Tests for the Jam tools, through an MCP client and a fake API."""
 
+import httpx2
 import pytest
 
 from tests.helpers import USER_ID, FakeApi, call_tool, error_text, ok, sent
@@ -52,6 +53,7 @@ def jam(creator_id: str = USER_ID, status: str = "active") -> dict[str, object]:
         "selected_agents": ["a1"],
         "invited_emails": ["grace@example.com"],
         "prompts": [],
+        "as_of": None,
     }
 
 
@@ -132,6 +134,7 @@ async def test_get_jam_shows_its_prompts_in_order(api: FakeApi):
         "description": "Should we expand the pilot?",
         "status": "active",
         "creator_name": "Ada Lovelace",
+        "as_of": None,
         "prompts": [
             {
                 "order": 0,
@@ -153,6 +156,17 @@ async def test_get_jam_shows_its_prompts_in_order(api: FakeApi):
     }
 
 
+async def test_get_jam_shows_the_day_its_agents_answer_as_of(api: FakeApi):
+    routes, _ = api
+    routes["GET", JAM] = ok({**jam(creator_id="u2"), "as_of": "2026-06-30"})
+    routes["GET", f"{JAM}/questions"] = ok(QUESTIONS)
+
+    result = await call_tool("get_jam", jam_id="j1")
+
+    assert result.structured_content is not None
+    assert result.structured_content["as_of"] == "2026-06-30"
+
+
 async def test_get_jam_shows_invitees_only_to_its_creator(api: FakeApi):
     routes, _ = api
     routes["GET", JAM] = ok(jam(creator_id=USER_ID))
@@ -163,6 +177,32 @@ async def test_get_jam_shows_invitees_only_to_its_creator(api: FakeApi):
     assert result.structured_content is not None
     assert result.structured_content["invited_emails"] == ["grace@example.com"]
     assert result.structured_content["agent_ids"] == ["a1"]
+
+
+async def test_create_jam_sends_the_day_its_agents_answer_as_of(api: FakeApi):
+    routes, requests = api
+    routes["POST", "/api/jams/build-from-plan"] = ok(
+        {"success": True, "jam_id": "j9", "status": "draft", "warnings": []}
+    )
+
+    _ = await call_tool(
+        "create_jam", title="Pilot", prompts=[{"text": "q"}], as_of="2026-06-30"
+    )
+
+    assert sent(requests, "POST", "/api/jams/build-from-plan")["plan"]["as_of"] == (
+        "2026-06-30"
+    )
+
+
+async def test_create_jam_refuses_an_as_of_that_is_not_a_day(api: FakeApi):
+    _, requests = api
+
+    result = await call_tool(
+        "create_jam", title="Pilot", prompts=[{"text": "q"}], as_of="June 2026"
+    )
+
+    assert result.is_error
+    assert requests == []
 
 
 async def test_create_jam_builds_a_draft_from_the_plan(api: FakeApi):
@@ -375,7 +415,7 @@ async def test_get_jam_responses_shows_who_wrote_what_and_its_citations(api: Fak
                 "author": "Session Creator",
                 "author_id": None,
                 "author_type": "seed",
-                "probability": 0.5,
+                "probability": None,  # the stored 0.5 is a placeholder
                 "text": "An example idea.",
                 "citations": [],
             },
@@ -410,6 +450,76 @@ async def test_get_jam_responses_shows_who_wrote_what_and_its_citations(api: Fak
     }
 
 
+async def test_get_jam_responses_keeps_the_notices_of_an_as_of_narrative(
+    api: FakeApi,
+):
+    routes, _ = api
+    notice = "Answered as of 30 June 2026, from the 2 of this KA's 5 documents..."
+    as_of = {
+        "as_of": "2026-06-30",
+        "meaning": "published on or before",
+        "rule": "ka_as_of.v1",
+        "counts": {"admitted": 2, "published_later": 1, "undated": 2},
+        "admitted_sha256": "a" * 64,
+        "set_sha256": "s" * 64,
+    }
+    narrative = proposition("Uptake is strong [1].", "Economist", "ai_agent", 0.7)
+    # An agent's narrative keeps its provenance in metadata.generation_metadata.
+    narrative["metadata"] = {
+        "citations": [CITATION],
+        "generation_metadata": {
+            "pipeline": "two_stage_v2",
+            "notices": [notice],
+            "as_of": as_of,
+        },
+    }
+    plain = proposition("Costs will rise.", "Grace Hopper", "human", 0.4)
+    routes["GET", f"{JAM}/propositions"] = ok({"propositions": [narrative, plain]})
+
+    result = await call_tool("get_jam_responses", jam_id="j1")
+
+    assert result.structured_content is not None
+    first, second = result.structured_content["responses"]
+    assert first["notices"] == [notice]
+    assert first["as_of"] == as_of
+    assert "notices" not in second
+    assert "as_of" not in second
+
+
+async def test_get_jam_responses_names_the_documents_a_kma_cites_from_its_model(
+    api: FakeApi,
+):
+    routes, _ = api
+    answer = proposition("The model reads a hold [1].", "Rates KMA", "ai_agent", 0.3)
+    # A KMA's answer from its model (kma_v2_collective._Cites): the document's name
+    # is under "document", where a Knowledge Agent's citation has "source".
+    answer["metadata"] = {
+        "citations": [
+            {
+                "index": 1,
+                "document": "boc_statement.txt",
+                "document_id": "d7",
+                "chunk_id": "d7#0",
+                "excerpt": "The Bank held its policy rate.",
+            }
+        ],
+        "generation_metadata": {"ka_v2": True, "pipeline": "kma_model"},
+    }
+    routes["GET", f"{JAM}/propositions"] = ok({"propositions": [answer]})
+
+    result = await call_tool("get_jam_responses", jam_id="j1")
+
+    assert result.structured_content is not None
+    assert result.structured_content["responses"][0]["citations"] == [
+        {
+            "index": 1,
+            "document": "boc_statement.txt",
+            "document_id": "d7",
+            "excerpt": "The Bank held its policy rate.",
+        }
+    ]
+
+
 async def test_get_jam_responses_reads_every_prompt_by_default(api: FakeApi):
     routes, requests = api
     routes["GET", f"{JAM}/propositions"] = ok({"propositions": []})
@@ -417,3 +527,184 @@ async def test_get_jam_responses_reads_every_prompt_by_default(api: FakeApi):
     _ = await call_tool("get_jam_responses", jam_id="j1")
 
     assert "prompt_order" not in requests[-1].url.params
+
+
+async def test_carry_on_jam_agents_starts_what_is_left(api: FakeApi):
+    routes, requests = api
+    # A KMA's second answer waits for the worker: it is waited for, not failed.
+    started = {
+        "jam_id": "j1",
+        "workflow_id": "w1",
+        "status": "started",
+        "step": "answer",
+        "waiting": [
+            {
+                "agent_id": "a2",
+                "why": "92 re-readings are still waiting for the worker",
+            }
+        ],
+    }
+    routes["POST", f"{JAM}/carry-on-agents"] = ok(started)
+
+    result = await call_tool("carry_on_jam_agents", jam_id="j1")
+
+    assert requests[-1].content == b""  # the route takes no body
+    assert result.structured_content == started
+
+
+@pytest.mark.parametrize(
+    ("status", "detail"),
+    [
+        (404, "No agents have been engaged in this Jam"),
+        (409, "This Jam's agents have nothing left to do"),
+        (409, "This Jam's agents are working now"),
+    ],
+)
+async def test_carry_on_jam_agents_says_why_nothing_was_started(
+    api: FakeApi, status: int, detail: str
+):
+    routes, _ = api
+    routes["POST", f"{JAM}/carry-on-agents"] = httpx2.Response(
+        status, json={"detail": detail}
+    )
+
+    result = await call_tool("carry_on_jam_agents", jam_id="j1")
+
+    assert error_text(result).endswith(f"CrowdSmart API error {status}: {detail}")
+
+
+async def test_invite_to_jam_sends_the_emails(api: FakeApi):
+    routes, requests = api
+    invited = {
+        "jam_id": "j1",
+        "invited_emails": ["grace@example.com"],
+        "message": "Invitations will be sent at launch",
+        "result": None,
+    }
+    routes["POST", f"{JAM}/invite"] = ok(invited)
+
+    result = await call_tool("invite_to_jam", jam_id="j1", emails=["grace@example.com"])
+
+    assert sent(requests, "POST", f"{JAM}/invite") == {"emails": ["grace@example.com"]}
+    assert result.structured_content == invited
+
+
+async def test_invite_to_jam_reports_a_closed_jam(api: FakeApi):
+    routes, _ = api
+    detail = "Session j1 is closed (status: completed)"
+    routes["POST", f"{JAM}/invite"] = httpx2.Response(409, json={"detail": detail})
+
+    result = await call_tool("invite_to_jam", jam_id="j1", emails=["grace@example.com"])
+
+    assert error_text(result).endswith(f"409: {detail}")
+
+
+SUBMIT = "/api/user-responses/submit"
+STORED = {
+    "success": True,
+    "proposition_id": "pr-1",
+    "message": "User response stored successfully",
+    "metadata": {"blanket_id": "b1", "contributor_rating": 0.7},
+}
+REASONING = "Early uptake is strong and costs are falling."
+
+
+async def test_submit_jam_response_acts_for_the_keys_own_account(api: FakeApi):
+    routes, requests = api
+    routes["GET", f"{JAM}/questions"] = ok(QUESTIONS)
+    routes["POST", SUBMIT] = ok(STORED)
+
+    result = await call_tool(
+        "submit_jam_response",
+        jam_id="j1",
+        prompt_order=0,
+        text=REASONING,
+        probability=0.7,
+    )
+
+    # The body of the app's own response form, for the key's account.
+    assert sent(requests, "POST", SUBMIT) == {
+        "jam_id": "j1",
+        "template_id": "j1",
+        "user_id": USER_ID,
+        "user_name": "Ada Lovelace",
+        "user_email": "ada@example.com",
+        "reasoning_text": REASONING,
+        "question_order": 0,
+        "question_id": "p0",
+        "question_text": "Will the pilot succeed?",
+        "is_qualitative_only": False,
+        "probability_estimate": 0.7,
+    }
+    assert result.structured_content == {
+        "id": "pr-1",
+        "prompt_order": 0,
+        "probability": 0.7,
+        "author": "Ada Lovelace",
+    }
+
+
+async def test_submit_jam_response_sends_no_probability_to_a_reasoning_prompt(
+    api: FakeApi,
+):
+    routes, requests = api
+    routes["GET", f"{JAM}/questions"] = ok(QUESTIONS)
+    routes["POST", SUBMIT] = ok(STORED)
+
+    _ = await call_tool(
+        "submit_jam_response", jam_id="j1", prompt_order=1, text="A failed audit."
+    )
+
+    body = sent(requests, "POST", SUBMIT)
+    assert body["is_qualitative_only"] is True
+    assert "probability_estimate" not in body
+    assert body["question_id"] == "p1"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({"prompt_order": 5, "text": REASONING}, "has no prompt 5"),
+        # A response cannot be withdrawn, so an empty one is never sent.
+        ({"prompt_order": 1, "text": "   "}, "at least 1 characters"),
+        ({"prompt_order": 0, "text": REASONING}, "asks for a probability"),
+        (
+            {"prompt_order": 1, "text": REASONING, "probability": 0.5},
+            "asks for reasoning only",
+        ),
+        (
+            {"prompt_order": 0, "text": "Too short.", "probability": 0.5},
+            "at least 20 characters",
+        ),
+    ],
+)
+async def test_submit_jam_response_submits_nothing_that_the_prompt_does_not_take(
+    api: FakeApi, arguments: dict[str, object], message: str
+):
+    routes, requests = api
+    routes["GET", f"{JAM}/questions"] = ok(QUESTIONS)
+
+    result = await call_tool("submit_jam_response", jam_id="j1", **arguments)
+
+    assert message in error_text(result)
+    assert not [r for r in requests if r.method == "POST"]
+
+
+async def test_submit_jam_response_reports_a_jam_you_cannot_take_part_in(
+    api: FakeApi,
+):
+    routes, _ = api
+    routes["GET", f"{JAM}/questions"] = ok(QUESTIONS)
+    routes["POST", SUBMIT] = httpx2.Response(
+        403, json={"detail": "No access to this jam"}
+    )
+
+    result = await call_tool(
+        "submit_jam_response",
+        jam_id="j1",
+        prompt_order=0,
+        text=REASONING,
+        probability=0.7,
+    )
+
+    assert error_text(result).endswith("403: No access to this jam")

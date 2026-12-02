@@ -12,8 +12,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from crowdsmart_mcp import api
-from crowdsmart_mcp.api import ADDS, CHANGES, READS, Id
-from crowdsmart_mcp.app import mcp
+from crowdsmart_mcp.api import ADDS, CHANGES, READS, Day, Id
+from crowdsmart_mcp.app import knowledge_agents
 
 AGENTS = "/api/knowledge-agents"
 
@@ -21,13 +21,19 @@ AGENTS = "/api/knowledge-agents"
 MODES = {"generative": "foundation_assisted", "referenced": "strict_corpus"}
 Mode = Literal["generative", "referenced"]
 
+# The digest of the document set of an as-of answer. An empty value is refused here,
+# because the API takes one as no set and would give the claims of today's map.
+DocumentSet = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+# A publication date: a day (2026-03-14), a month (2026-03) or a year (2026).
+PublicationDate = Annotated[str, Field(pattern=r"^\d{4}(-\d{2}(-\d{2})?)?$")]
+
 # How long upload_document waits for text extraction: under the 60-second request
 # timeout that many MCP clients use, so that the client still gets the document_id.
 UPLOAD_WAIT_SECONDS = 45
 UPLOAD_POLL_SECONDS = 3
 
 
-@mcp.tool(annotations=READS)
+@knowledge_agents.tool(annotations=READS)
 async def list_my_communities() -> dict[str, Any]:
     """List the communities you belong to, and your default community.
 
@@ -50,7 +56,7 @@ async def list_my_communities() -> dict[str, Any]:
     }
 
 
-@mcp.tool(annotations=READS)
+@knowledge_agents.tool(annotations=READS)
 async def list_community_members(community_id: Id) -> dict[str, Any]:
     """List the members of a community, with their roles and email addresses.
 
@@ -58,7 +64,7 @@ async def list_community_members(community_id: Id) -> dict[str, Any]:
     "type" is "human" for a person or "ai_agent" for an agent. Knowledge Agents
     shared with a community are not members: see list_knowledge_agents. "role"
     is "admin" or "member". To invite members to a Jam, give their emails to
-    create_jam as invite_emails.
+    create_jam (jams toolset) as invite_emails.
 
     Args:
         community_id: Community ID, from list_my_communities.
@@ -100,7 +106,7 @@ def _agent_summary(agent: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@mcp.tool(annotations=READS)
+@knowledge_agents.tool(annotations=READS)
 async def list_knowledge_agents() -> dict[str, Any]:
     """List the Knowledge Agents you can ask: your own, and those of other people.
 
@@ -129,7 +135,7 @@ async def list_knowledge_agents() -> dict[str, Any]:
     }
 
 
-@mcp.tool(annotations=ADDS)
+@knowledge_agents.tool(annotations=ADDS)
 async def create_knowledge_agent(
     name: str,
     expertise_headline: str,
@@ -143,8 +149,8 @@ async def create_knowledge_agent(
     Add documents with upload_document or add_text_document. To let others ask the
     agent, share it with set_knowledge_agent_visibility. To have several agents
     discuss a topic, give each one its own perspective (expertise_headline and
-    system_prompt) and its own documents, then put them in a Jam with create_jam.
-    Your agents do not need to be shared to take part in your Jam.
+    system_prompt) and its own documents, then put them in a Jam with create_jam
+    (jams toolset). Your agents do not need to be shared to take part in your Jam.
 
     Args:
         name: The agent's name.
@@ -171,7 +177,7 @@ async def create_knowledge_agent(
     return await api.call("POST", f"{AGENTS}/", json=body)
 
 
-@mcp.tool(annotations=CHANGES)
+@knowledge_agents.tool(annotations=CHANGES)
 async def update_knowledge_agent(
     agent_id: Id,
     name: str | None = None,
@@ -179,8 +185,14 @@ async def update_knowledge_agent(
     system_prompt: str | None = None,
     mode: Mode | None = None,
     model: Literal["open_weight", "gpt-4o-mini"] | None = None,
+    kar_observations: bool | None = None,
+    kar_type_gains: bool | None = None,
 ) -> dict[str, Any]:
     """Change the settings of a Knowledge Agent you own. Settings you leave out keep their values.
+
+    The two causal-map settings are off until you turn them on. The reply's "kar"
+    gives both as they now stand, and "applied": what CrowdSmart did for the
+    change, for example a new reading of the documents, which makes model calls.
 
     Args:
         agent_id: ID of a Knowledge Agent you own.
@@ -189,6 +201,10 @@ async def update_knowledge_agent(
         system_prompt: New system prompt. It replaces the current one.
         mode: New default way of answering: "generative" or "referenced".
         model: Language model for generative answers.
+        kar_observations: Whether the agent's causal map also reads and shows the
+            observations that its documents report about each concept.
+        kar_type_gains: Whether the causal map counts each claim by the gain of
+            its claim type.
     """
     settings = {
         "name": name,
@@ -196,22 +212,27 @@ async def update_knowledge_agent(
         "system_prompt": system_prompt,
         "generation_mode": MODES[mode] if mode is not None else None,
         "model_choice": model,
+        "kar_observations": kar_observations,
+        "kar_type_gains": kar_type_gains,
     }
     changes = {key: value for key, value in settings.items() if value is not None}
     return await api.call("PATCH", f"{AGENTS}/{agent_id}/settings", json=changes)
 
 
-@mcp.tool(annotations=CHANGES)
+@knowledge_agents.tool(annotations=CHANGES)
 async def set_knowledge_agent_visibility(
     agent_id: Id,
     visibility: Literal["private", "community", "platform", "public"],
     community_id: str | None = None,
 ) -> dict[str, Any]:
-    """Choose who can ask a Knowledge Agent you own.
+    """Choose who can ask a Knowledge Agent you own, and read its documents.
 
     "private": you and platform administrators. "community": the members of one
     community (give community_id). "platform": anyone signed in who belongs to a
     community. "public": anyone with the agent's link, without signing in.
+    Those people can ask the agent, and can also list, read and download its
+    documents and read its causal map. Widen an agent's visibility only when
+    its owner decides it in the conversation.
 
     Args:
         agent_id: ID of a Knowledge Agent you own.
@@ -227,13 +248,14 @@ async def set_knowledge_agent_visibility(
     )
 
 
-@mcp.tool(annotations=ADDS)
+@knowledge_agents.tool(annotations=ADDS)
 async def ask_knowledge_agent(
     agent_id: Id,
     question: str,
     mode: Mode | None = None,
-    max_chunks: int = 5,
+    max_chunks: Annotated[int, Field(ge=1)] | None = None,
     verbose: bool = False,
+    as_of: Day | None = None,
 ) -> dict[str, Any]:
     """Ask a Knowledge Agent a question and get an answer from its documents, with citations.
 
@@ -242,15 +264,45 @@ async def ask_knowledge_agent(
     exact words. A sentence without a citation is the agent's own reasoning, and
     is not checked against the passages.
     Referenced mode returns the cited passages word for word, with no model writing.
-    When the documents do not cover the question, the agent says so.
+    When the documents do not cover the question, the agent says so. A citation
+    with "jam_claim" is a claim from a Jam that the agent's owner accepted, with
+    who made it: it is not a document, so read_document cannot check it.
 
-    "confidence" is CrowdSmart's retrieval score, from 0 to 1: how well the best
-    passages match the question. It does not show whether the answer is right.
+    "confidence" is a number from 0 to 1 about the passages. It does not show
+    whether the answer is right. In a written answer it is the highest
+    similarity measured between the question and a passage that the search
+    found. In a referenced answer, and when the agent declines before writing,
+    it is CrowdSmart's retrieval confidence.
     "generation_source" says how the answer was produced (for example
     "corpus_extractive" or "abstained"). "knowledge_source" is "documents" unless
     general-knowledge backfill contributed. Each question is asked on its own,
     without earlier questions as context. CrowdSmart records each question in
     the agent's query history.
+
+    A written answer has a length limit (1,000 tokens). An answer that reaches
+    it is cut off: CrowdSmart gives the complete sentences, each checked as any
+    other, and the answer ends with "[The answer was cut off before it was
+    finished.]". Such an answer is incomplete: say so, and ask again with a
+    smaller max_chunks for a shorter one. With verbose, "decision_trace" gives
+    the reason "synthesis_cut_off", and "evidence" has "cut_off": true with the
+    output as it came ("raw_output"). When the answer was cut off before one
+    sentence was complete, there is no answer to give: the reason is then
+    "synthesis_cut_off_despite_retrieval" (the passages are shown instead) or
+    "synthesis_cut_off_after_weak_retrieval" (the agent abstains). A reason
+    that starts "model_refused" means that the model itself declined.
+
+    as_of gives the answer as of a past day. The agent then reads only its
+    documents with a publication date on or before that day, as they are stored
+    now. It leaves out later and undated documents, and it does not use the
+    model's general knowledge or Jam claims. A sentence without a citation is
+    still the model's reasoning, which is not limited to that day.
+    list_document_dates shows the dates. When no document is dated on or before
+    the day, the answer says so and no model is called ("generation_source":
+    "none"): that is a gap in the documents, not an answer to the question.
+
+    "notices" holds what CrowdSmart tells the reader about this answer, for
+    example how many documents an as-of answer left out. Show each notice with
+    the answer. The reply has "notices" only when there is one.
 
     verbose adds the details needed to check or repeat an answer:
     - "evidence": each written sentence, as "evidence" (with its passage number,
@@ -258,25 +310,52 @@ async def ask_knowledge_agent(
       quote replaced the sentence, or "quote_not_found" when it was removed) or
       as "reasoning"; with "counts" per kind and the number "removed". Present
       only for answers written as typed sentences.
-    - "passages": the number of passages "requested" (max_chunks) and
-      "returned" with the answer. When the agent declines before writing, the
-      returned passages are the closest ones; they were not used to write.
-    - each citation's chunk_id, "similarity" and "relevance_probability".
+    - "passages": the number of passages "requested" (max_chunks, or "default")
+      and "returned" with the answer. More can be returned than requested: see
+      max_chunks. When the agent declines before writing, the returned passages
+      are the closest ones; they were not used to write.
+    - each citation's chunk_id, "similarity" and "relevance_probability". A
+      passage that the search found by a title or phrase match has "found_by"
+      and "ranked_by_boost", the fixed boost that ranked it. Its "similarity"
+      is then the measured similarity, unless "similarity_is" is
+      "keyword_boost": none could be measured, and the number is the boost.
     - "decision_trace" (why the agent answered, declined or fell back),
       "effective_config" (the settings applied, when CrowdSmart reports them)
-      and "interaction_id" (the recorded question). Each is null if absent.
+      and "interaction_id" (the recorded question). Each is null if absent. In
+      "effective_config", "confidence_is" says whether "confidence" is a
+      measured similarity ("cosine") or a ranking boost ("keyword_boost"), and
+      "retrieval_confidence" is a different, calibrated score: the one that
+      decides whether the agent declines. "neighbours" and "searched_parts"
+      record how the passages were read and searched, and "jam_claims" the Jam
+      claims given to the writer. For an as-of answer, "as_of" records the day,
+      the counts of documents read and left out, and the digests of the
+      document set.
+
+    An agent on CrowdSmart's deprecated adaptive-learning module is not
+    supported: CrowdSmart refuses the question (error 422).
 
     Args:
         agent_id: Knowledge Agent ID, from list_knowledge_agents.
         question: The question to answer from the agent's documents.
         mode: "generative" or "referenced". Omit to use the agent's own setting.
-        max_chunks: Number of passages to retrieve (default 5).
+        max_chunks: The number of passages that the search returns. Omit it for
+            CrowdSmart's default (10 on 1 December 2026). It does not limit what
+            the agent reads: for a written answer, each passage found is read
+            with the two passages before it and the two after it in its
+            document, and those are cited too. So 3 can return 15 citations. A
+            question that names several things is searched once for each part.
         verbose: Add the evidence record, passage counts and settings (default
             false). The response is longer.
+        as_of: A day, as YYYY-MM-DD: answer only from the documents published
+            on or before it. Omit for an ordinary answer.
     """
-    body: dict[str, Any] = {"question": question, "max_chunks": max_chunks}
+    body: dict[str, Any] = {"question": question}
+    if max_chunks is not None:
+        body["max_chunks"] = max_chunks
     if mode is not None:
         body["query_generation_mode"] = MODES[mode]
+    if as_of is not None:
+        body["as_of"] = as_of
     result = await api.call("POST", f"{AGENTS}/{agent_id}/query", json=body)
     answer = {
         "answer": result["answer"],
@@ -285,10 +364,12 @@ async def ask_knowledge_agent(
         "generation_source": result["generation_source"],
         "knowledge_source": result.get("knowledge_source") or "documents",
     }
+    if result.get("notices"):
+        answer["notices"] = result["notices"]
     if verbose:
         answer["evidence"] = result.get("evidence")
         answer["passages"] = {
-            "requested": max_chunks,
+            "requested": "default" if max_chunks is None else max_chunks,
             "returned": len(result["citations"] or []),
         }
         answer["decision_trace"] = result.get("decision_trace")
@@ -297,7 +378,7 @@ async def ask_knowledge_agent(
     return answer
 
 
-@mcp.tool(annotations=READS)
+@knowledge_agents.tool(annotations=READS)
 async def list_documents(agent_id: Id) -> dict[str, Any]:
     """List the documents in a Knowledge Agent's corpus.
 
@@ -307,7 +388,7 @@ async def list_documents(agent_id: Id) -> dict[str, Any]:
     return {"documents": await api.call("GET", f"{AGENTS}/{agent_id}/documents")}
 
 
-@mcp.tool(annotations=READS)
+@knowledge_agents.tool(annotations=READS)
 async def read_document(
     agent_id: Id,
     document_id: Id,
@@ -337,7 +418,7 @@ async def read_document(
     }
 
 
-@mcp.tool(annotations=ADDS)
+@knowledge_agents.tool(annotations=ADDS)
 async def upload_document(agent_id: Id, path: str) -> dict[str, Any]:
     """Upload a file from this computer to a Knowledge Agent you own, and wait for its text.
 
@@ -378,7 +459,7 @@ async def upload_document(agent_id: Id, path: str) -> dict[str, Any]:
     return status
 
 
-@mcp.tool(annotations=READS)
+@knowledge_agents.tool(annotations=READS)
 async def get_document_status(agent_id: Id, document_id: Id) -> dict[str, Any]:
     """Show whether CrowdSmart has extracted the text of an uploaded document.
 
@@ -393,7 +474,7 @@ async def get_document_status(agent_id: Id, document_id: Id) -> dict[str, Any]:
     return await api.call("GET", f"{AGENTS}/{agent_id}/documents/{document_id}/status")
 
 
-@mcp.tool(annotations=ADDS)
+@knowledge_agents.tool(annotations=ADDS)
 async def add_text_document(
     agent_id: Id,
     title: str,
@@ -406,7 +487,10 @@ async def add_text_document(
     """Add text to a Knowledge Agent you own, as a new document that keeps its source.
 
     The text is split into passages and can be asked about at once. The source
-    details are stored with every passage, for citations.
+    details are stored with every passage, for citations. The reply gives the
+    publication date that the timestamp set ("published"), or why it set none
+    ("published_note"). With no timestamp, both are null. To state or change
+    the date later, use set_document_publication_date.
 
     Args:
         agent_id: ID of a Knowledge Agent you own.
@@ -414,7 +498,10 @@ async def add_text_document(
         text: The text to add.
         source_url: URL of the original source.
         author: Author of the original source.
-        timestamp: ISO 8601 date when the source was published or created.
+        timestamp: The day the source was published, as YYYY-MM-DD. It becomes
+            the document's publication date, which ask_knowledge_agent's as_of
+            uses. A date with a time is kept with the source but sets no
+            publication date.
         source_type: Kind of source, for example "web", "note", "transcript" or "email".
     """
     body = {
@@ -428,7 +515,60 @@ async def add_text_document(
     return await api.call("POST", f"{AGENTS}/{agent_id}/text", json=body)
 
 
-@mcp.tool(annotations=CHANGES)
+@knowledge_agents.tool(annotations=READS)
+async def list_document_dates(agent_id: Id) -> dict[str, Any]:
+    """List the publication date of each document of a Knowledge Agent, or why it has none.
+
+    ask_knowledge_agent with as_of reads only the documents with a date on or
+    before its day, so use this first to see how much of the agent is dated.
+    Each dated document has its date as stated ("published": a day, a month or
+    a year), the day it counts as ("counts_as": a month or a year counts as its
+    last day) and where the date comes from ("source"). An undated document has
+    "why" instead. "dated" and "undated" count them. A date belongs to the text
+    that the document holds now.
+
+    Args:
+        agent_id: Knowledge Agent ID.
+    """
+    return await api.call("GET", f"{AGENTS}/{agent_id}/document-dates")
+
+
+@knowledge_agents.tool(annotations=CHANGES)
+async def set_document_publication_date(
+    agent_id: Id,
+    document_id: Id,
+    published: PublicationDate | None,
+    reason: str,
+) -> dict[str, Any]:
+    """State the publication date of a document of a Knowledge Agent you own, or withdraw it.
+
+    ask_knowledge_agent with as_of uses this date. Each call adds a record with
+    who stated the date and why. The new date replaces the date in force, and
+    the earlier one stays on record. The date belongs to the text that the
+    document holds now: if that text is replaced, the date no longer applies.
+    A document has one date, which as-of answers and a KMA both use. A KMA
+    admits a document as case evidence by this date, and sets aside a document
+    with no date or with a withdrawn one. tag_kma_document (kma_documents
+    toolset) states the date too, so the newest statement is the date in
+    force, whether it was made here or with a tag.
+
+    Args:
+        agent_id: ID of a Knowledge Agent you own.
+        document_id: Document ID, from list_documents or list_document_dates.
+        published: The publication date: a day (2026-03-14), a month (2026-03)
+            or a year (2026). A month or a year counts as its last day. null
+            withdraws the date, and the document is then undated.
+        reason: Where the date comes from, or why it is withdrawn. It cannot be
+            empty.
+    """
+    return await api.call(
+        "POST",
+        f"{AGENTS}/{agent_id}/documents/{document_id}/date",
+        json={"published": published, "reason": reason},
+    )
+
+
+@knowledge_agents.tool(annotations=CHANGES)
 async def delete_document(agent_id: Id, document_id: Id) -> dict[str, Any]:
     """Delete a document from a Knowledge Agent you own. This cannot be undone.
 
@@ -441,7 +581,7 @@ async def delete_document(agent_id: Id, document_id: Id) -> dict[str, Any]:
     return await api.call("DELETE", f"{AGENTS}/{agent_id}/documents/{document_id}")
 
 
-@mcp.tool(annotations=READS)
+@knowledge_agents.tool(annotations=READS)
 async def check_corpus_quality(agent_id: Id) -> dict[str, Any]:
     """Find damaged documents in a Knowledge Agent's corpus, with a recommended fix for each.
 
@@ -466,3 +606,81 @@ async def check_corpus_quality(agent_id: Id) -> dict[str, Any]:
         "flagged": flagged,
         "unrecorded_uploads": report.get("unrecorded_uploads") or [],
     }
+
+
+@knowledge_agents.tool(annotations=READS)
+async def get_knowledge_agent_causal_map(agent_id: Id) -> dict[str, Any]:
+    """Show a Knowledge Agent's causal map: the causes and effects that its documents claim, with their quotes.
+
+    CrowdSmart reads each document of an agent for causal claims, and builds
+    the map from them. "concepts" lists the things that the claims are about,
+    each with its number of arrows and documents. "arrows" gives each claimed
+    link: its "sentence" and "sign", the claims "for" and "against" it and the
+    number of documents that make them ("observers_for", "observers_against"),
+    its "strength", the "kinds" of its claims (an assertion, an association, a
+    claimed mechanism or a reported intervention) and "citations": each
+    claim's quote, with its document and passage. "groups" gives the map's
+    separate parts.
+
+    An arrow is a claim that the documents make, not an established effect,
+    and its strength is not a probability: show "note" and "strength_note"
+    with the map, and check a claim against its quote. "status" says how many
+    documents are read, queued or failed, and when the map was built: a map
+    with documents still queued is not whole. "jam_arrows" are the links that
+    rest on claims from Jams that the agent's owner accepted. They are shown
+    apart from the documents' ("jam_note"). "settings" gives the agent's two
+    map settings (update_knowledge_agent). This reads only and calls no
+    model. The reply leaves out the map's drawing data, which repeats the
+    arrows, and it can still be large.
+
+    Args:
+        agent_id: ID of a Knowledge Agent you can read, from
+            list_knowledge_agents.
+    """
+    drawn = await api.call("GET", f"{AGENTS}/{agent_id}/kar/structure")
+    return {key: value for key, value in drawn.items() if key != "graph"}
+
+
+@knowledge_agents.tool(annotations=READS)
+async def get_answer_claims(
+    agent_id: Id,
+    question: str,
+    citations: list[dict[str, Any]],
+    document_set: DocumentSet | None = None,
+) -> dict[str, Any]:
+    """Show the causal claims behind an answer of a Knowledge Agent, from the agent's causal map.
+
+    "cited" lists the arrows of the map that rest on a passage that the answer
+    cites, each with the answer's citation numbers ("answer_citations").
+    "elsewhere" lists the arrows at the concepts that the question names,
+    from any of the agent's documents. Each arrow is as in
+    get_knowledge_agent_causal_map: a claim that the documents make, with its
+    quotes, not an established effect. Show "note" and "strength_note" with
+    the claims. "read" is false when the agent has no map yet. This reads only
+    and calls no model.
+
+    For an answer as of a day, give document_set. The claims then come only
+    from the documents that the answer could read, and the reply adds "as_of"
+    and "admitted_documents". CrowdSmart refuses a set that it does not know
+    (error 404). Without document_set, the claims come from the map as it is
+    today.
+
+    Args:
+        agent_id: The Knowledge Agent that gave the answer.
+        question: The question that was asked.
+        citations: The answer's citations, from ask_knowledge_agent with
+            verbose: the "index" and "chunk_id" of each are used.
+        document_set: For an as-of answer: its
+            "effective_config"."as_of"."set_sha256", from ask_knowledge_agent
+            with verbose.
+    """
+    body: dict[str, Any] = {
+        "question": question,
+        "citations": [
+            {"index": citation.get("index"), "chunk_id": citation.get("chunk_id")}
+            for citation in citations
+        ],
+    }
+    if document_set is not None:
+        body["document_set"] = document_set
+    return await api.call("POST", f"{AGENTS}/{agent_id}/kar/behind", json=body)

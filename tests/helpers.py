@@ -25,9 +25,13 @@ def ok(payload: Mapping[str, object] | Sequence[object]) -> httpx2.Response:
     return httpx2.Response(200, json=payload)
 
 
+# The server with every toolset, so that a test can call any tool.
+SERVER = server.build(server.resolve("all"))
+
+
 async def call_tool(tool: str, **arguments: object) -> CallToolResult:
     """Call a tool through an MCP client connected to the server in process."""
-    async with Client(server.mcp) as client:
+    async with Client(SERVER) as client:
         return await client.call_tool(tool, arguments)
 
 
