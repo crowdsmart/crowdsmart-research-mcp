@@ -289,8 +289,36 @@ TIMES = {
 }
 
 
-# A domain's state, as far as the freeze-date tool reads it: its cases.
-DOMAIN_STATE = {"domain": {"id": "rates"}, "cases": {"c1": {"case_id": "c1"}}}
+async def test_set_kma_case_freeze_date_sends_only_the_two_times(api: FakeApi):
+    routes, requests = api
+    written = {"max_chars": 12000, "evidence": [LINK], **TIMES, "by": USER_ID}
+    routes["POST", f"{CASE}/schedule"] = ok({"schedule": written})
+
+    result = await call_tool(
+        "set_kma_case_freeze_date", domain_id="rates", case_id="c1", **TIMES
+    )
+
+    # CrowdSmart keeps the text limit and the evidence list. Nothing is read
+    # first and sent back, so a change that someone makes meanwhile is not lost.
+    assert [r.method for r in requests] == ["POST"]
+    assert sent(requests, "POST", f"{CASE}/schedule") == TIMES
+    assert result.structured_content == {"case_id": "c1", "schedule": written}
+
+
+async def test_set_kma_case_freeze_date_removes_the_date_with_an_empty_body(
+    api: FakeApi,
+):
+    routes, requests = api
+    written = {"max_chars": 12000, "evidence": [LINK], "by": USER_ID}
+    routes["POST", f"{CASE}/schedule"] = ok({"schedule": written})
+
+    result = await call_tool(
+        "set_kma_case_freeze_date", domain_id="rates", case_id="c1"
+    )
+
+    assert [r.method for r in requests] == ["POST"]
+    assert sent(requests, "POST", f"{CASE}/schedule") == {}
+    assert result.structured_content == {"case_id": "c1", "schedule": written}
 
 
 def schedules(schedule: dict[str, object] | None) -> dict[str, object]:
@@ -300,54 +328,11 @@ def schedules(schedule: dict[str, object] | None) -> dict[str, object]:
     }
 
 
-async def test_set_kma_case_freeze_date_sends_the_schedule_back_unchanged(
-    api: FakeApi,
-):
-    routes, requests = api
-    routes["GET", f"{DOMAINS}/rates/schedules"] = ok(
-        schedules({"max_chars": 12000, "evidence": [LINK]})
-    )
-    written = {"max_chars": 12000, "evidence": [LINK], **TIMES, "by": USER_ID}
-    routes["POST", f"{CASE}/schedule"] = ok({"schedule": written})
-
-    result = await call_tool(
-        "set_kma_case_freeze_date", domain_id="rates", case_id="c1", **TIMES
-    )
-
-    # The route replaces the whole schedule, so the text limit and the evidence
-    # list go back as they were read.
-    assert sent(requests, "POST", f"{CASE}/schedule") == {
-        "max_chars": 12000,
-        "evidence": [LINK],
-        **TIMES,
-    }
-    assert result.structured_content == {"case_id": "c1", "schedule": written}
-
-
-async def test_set_kma_case_freeze_date_removes_the_date_and_keeps_the_rest(
-    api: FakeApi,
-):
-    routes, requests = api
-    routes["GET", f"{DOMAINS}/rates/schedules"] = ok(
-        schedules({"max_chars": 12000, "evidence": [LINK], **TIMES})
-    )
-    written = {"max_chars": 12000, "evidence": [LINK], "by": USER_ID}
-    routes["POST", f"{CASE}/schedule"] = ok({"schedule": written})
-
-    _ = await call_tool("set_kma_case_freeze_date", domain_id="rates", case_id="c1")
-
-    assert sent(requests, "POST", f"{CASE}/schedule") == {
-        "max_chars": 12000,
-        "evidence": [LINK],
-    }
-
-
 async def test_set_kma_case_freeze_date_makes_the_schedule_of_a_case_with_none(
     api: FakeApi,
 ):
     routes, requests = api
     routes["GET", f"{DOMAINS}/rates/schedules"] = ok(schedules(None))
-    routes["GET", f"{DOMAINS}/rates"] = ok(DOMAIN_STATE)
     routes["POST", f"{CASE}/schedule"] = ok({"schedule": {"max_chars": 8000}})
 
     _ = await call_tool(
@@ -359,6 +344,7 @@ async def test_set_kma_case_freeze_date_makes_the_schedule_of_a_case_with_none(
         **TIMES,
     )
 
+    assert [r.method for r in requests] == ["GET", "POST"]
     assert sent(requests, "POST", f"{CASE}/schedule") == {
         "max_chars": 8000,
         "evidence": [],
@@ -367,63 +353,30 @@ async def test_set_kma_case_freeze_date_makes_the_schedule_of_a_case_with_none(
 
 
 @pytest.mark.parametrize(
-    ("schedule", "arguments", "message"),
+    ("arguments", "message"),
     [
-        # One time alone is refused before anything is read.
-        (None, {"freeze_at": TIMES["freeze_at"]}, "freeze_at and freeze_by"),
-        # No schedule: the route needs a text limit and an evidence list.
-        (None, TIMES, "give max_chars and evidence too"),
-        (None, {**TIMES, "max_chars": 8000}, "give max_chars and evidence too"),
-        (None, {}, "no freeze date to remove"),
-        (
-            {"max_chars": 12000, "evidence": [LINK]},
-            {},
-            "no freeze date to remove",
-        ),
-        # A schedule's own text limit and evidence are not replaced here.
-        (
-            {"max_chars": 12000, "evidence": [LINK]},
-            {**TIMES, "max_chars": 500},
-            "leave both out",
-        ),
-        (
-            {"max_chars": 12000, "evidence": [LINK]},
-            {**TIMES, "evidence": []},
-            "leave both out",
-        ),
+        ({"freeze_at": TIMES["freeze_at"]}, "freeze_at and freeze_by"),
+        # They go only with a new freeze date.
+        ({"max_chars": 8000, "evidence": []}, "with a freeze date"),
+        # The worker stores each listed link as approved evidence, so a
+        # schedule's own list is not replaced here.
+        ({**TIMES, "max_chars": 500}, "leave both out"),
+        ({**TIMES, "evidence": []}, "leave both out"),
     ],
 )
-async def test_set_kma_case_freeze_date_writes_nothing_it_cannot_complete(
-    api: FakeApi,
-    schedule: dict[str, object] | None,
-    arguments: dict[str, object],
-    message: str,
+async def test_set_kma_case_freeze_date_does_not_replace_an_evidence_list(
+    api: FakeApi, arguments: dict[str, object], message: str
 ):
     routes, requests = api
-    routes["GET", f"{DOMAINS}/rates/schedules"] = ok(schedules(schedule))
-    routes["GET", f"{DOMAINS}/rates"] = ok(DOMAIN_STATE)
+    routes["GET", f"{DOMAINS}/rates/schedules"] = ok(
+        schedules({"max_chars": 12000, "evidence": [LINK]})
+    )
 
     result = await call_tool(
         "set_kma_case_freeze_date", domain_id="rates", case_id="c1", **arguments
     )
 
     assert message in error_text(result)
-    assert not [r for r in requests if r.method == "POST"]
-
-
-async def test_set_kma_case_freeze_date_names_a_case_that_does_not_exist(
-    api: FakeApi,
-):
-    routes, requests = api
-    routes["GET", f"{DOMAINS}/rates/schedules"] = ok(schedules(None))
-    routes["GET", f"{DOMAINS}/rates"] = ok(DOMAIN_STATE)
-
-    # Not "has no schedule yet": the case is not one of the domain's.
-    result = await call_tool(
-        "set_kma_case_freeze_date", domain_id="rates", case_id="c9", **TIMES
-    )
-
-    assert "has no case c9" in error_text(result)
     assert not [r for r in requests if r.method == "POST"]
 
 
@@ -748,16 +701,22 @@ async def test_a_new_case_tool_passes_on_crowdsmarts_refusal(
     assert error_text(result).endswith(f"CrowdSmart API error {status}: {detail}")
 
 
-async def test_set_kma_case_freeze_date_passes_on_a_fixed_schedule(api: FakeApi):
+@pytest.mark.parametrize(
+    "detail",
+    [
+        # Also the answer for a case that the domain does not have.
+        "max_chars: this case has no schedule yet, so there is none to keep: give it",
+        "the case's set freeze time has come: its schedule is fixed",
+    ],
+)
+async def test_set_kma_case_freeze_date_passes_on_crowdsmarts_refusal(
+    api: FakeApi, detail: str
+):
     routes, _ = api
-    routes["GET", f"{DOMAINS}/rates/schedules"] = ok(
-        schedules({"max_chars": 12000, "evidence": [LINK], **TIMES})
-    )
-    detail = "the case's set freeze time has come: its schedule is fixed"
     routes["POST", f"{CASE}/schedule"] = httpx2.Response(409, json={"detail": detail})
 
     result = await call_tool(
-        "set_kma_case_freeze_date", domain_id="rates", case_id="c1"
+        "set_kma_case_freeze_date", domain_id="rates", case_id="c1", **TIMES
     )
 
     assert error_text(result).endswith(f"409: {detail}")

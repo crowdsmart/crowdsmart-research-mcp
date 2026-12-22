@@ -3,7 +3,7 @@
 import httpx2
 import pytest
 
-from tests.helpers import USER_ID, FakeApi, call_tool, error_text, ok, sent
+from tests.helpers import FakeApi, call_tool, error_text, ok, sent
 
 pytestmark = pytest.mark.anyio
 
@@ -22,7 +22,7 @@ async def test_list_my_jam_contributions_returns_the_consent_wording_unchanged(
             "person": "I offer this contribution to the Knowledge Agents that took...",
             "agent": "As this Knowledge Agent's owner, I offer the passages it cited...",
         },
-        "consent_version": 1,
+        "consent_version": 2,
         "contributions": [
             {
                 "proposition_id": "pr-1",
@@ -36,7 +36,21 @@ async def test_list_my_jam_contributions_returns_the_consent_wording_unchanged(
                 "claims": None,
                 "error": None,
                 "offered_to": [{"id": "a2", "name": "Economist"}],
-            }
+            },
+            # An agent's offer that is done and gave no claim: "error" says why.
+            {
+                "proposition_id": "pr-2",
+                "kind": "agent",
+                "by": "Rates KMA",
+                "prompt": "Will the pilot succeed?",
+                "text": "The model reads a hold [1].",
+                "submitted_at": "2026-11-20T11:00:00Z",
+                "offered": True,
+                "state": "done",
+                "claims": 0,
+                "error": "1 of the passages it cited are not stored passages of...",
+                "offered_to": [{"id": "a2", "name": "Economist"}],
+            },
         ],
     }
     routes["GET", CONTRIBUTIONS] = ok(listed)
@@ -59,10 +73,10 @@ async def test_offer_jam_contribution_sends_the_version_the_user_agreed_to(
         jam_id="j1",
         proposition_id="pr-1",
         offered=True,
-        consent_version=1,
+        consent_version=2,
     )
 
-    assert sent(requests, "POST", path) == {"offered": True, "consent_version": 1}
+    assert sent(requests, "POST", path) == {"offered": True, "consent_version": 2}
     assert result.structured_content == offered
 
 
@@ -93,16 +107,10 @@ async def test_offer_jam_contribution_withdraws_without_consent(api: FakeApi):
     assert result.structured_content["state"] == "withdrawn"
 
 
-def claim(state: str = "proposed") -> dict[str, object]:
-    """A person's claim as kar_jam.proposals lists it for an agent's owner."""
-    decision = None
-    if state != "proposed":
-        decision = {
-            "reason": "It matches the filings.",
-            "by_user": USER_ID,
-            "at": "2026-11-22T09:00:00Z",
-        }
-    return {
+async def test_list_jam_claims_lists_the_claims_and_what_waits(api: FakeApi):
+    routes, _ = api
+    # A person's claim, as kar_jam.held lists it for the agent's owner.
+    claim = {
         "claim_id": "o1:k1",
         "kar_claim_id": "k1",
         "origin": "person",
@@ -112,18 +120,15 @@ def claim(state: str = "proposed") -> dict[str, object]:
         "submitted_at": "2026-11-20T10:00:00Z",
         "quote": "Costs will rise because suppliers are few",
         "claim_type": "asserted",
+        "cause": "few suppliers",
+        "effect": "costs",
+        "sign": "raises",
         "source": {"kind": "own knowledge"},
-        "state": state,
-        "decision": decision,
     }
-
-
-async def test_list_jam_claims_lists_the_claims_and_what_waits(api: FakeApi):
-    routes, _ = api
     listed = {
         "agent_id": "a1",
         "note": "Claims from Jams are what a person said from their own knowledge...",
-        "claims": [claim(), claim("accepted")],
+        "claims": [claim],
         "waiting": {"reading": 1, "failed": 0},
     }
     routes["GET", CLAIMS] = ok(listed)
@@ -131,55 +136,6 @@ async def test_list_jam_claims_lists_the_claims_and_what_waits(api: FakeApi):
     result = await call_tool("list_jam_claims", agent_id="a1")
 
     assert result.structured_content == listed
-
-
-async def test_decide_jam_claim_sends_the_owners_decision_and_reason(api: FakeApi):
-    routes, requests = api
-    decided = {
-        "decision": {
-            "agent_id": "a1",
-            "claim_id": "o1:k1",
-            "decision": "accept",
-            "reason": "It matches the filings.",
-            "by_user": USER_ID,
-        },
-        "map": "started",
-    }
-    routes["POST", f"{CLAIMS}/decide"] = ok(decided)
-
-    result = await call_tool(
-        "decide_jam_claim",
-        agent_id="a1",
-        claim_id="o1:k1",
-        decision="accept",
-        reason="It matches the filings.",
-    )
-
-    assert sent(requests, "POST", f"{CLAIMS}/decide") == {
-        "claim_id": "o1:k1",
-        "decision": "accept",
-        "reason": "It matches the filings.",
-    }
-    assert result.structured_content == decided
-
-
-@pytest.mark.parametrize(
-    "arguments",
-    [
-        {"claim_id": "o1:k1", "decision": "accept", "reason": ""},
-        {"claim_id": "o1:k1", "decision": "maybe", "reason": "r"},
-        {"claim_id": "", "decision": "reject", "reason": "r"},
-    ],
-)
-async def test_decide_jam_claim_needs_a_decision_and_a_reason(
-    api: FakeApi, arguments: dict[str, object]
-):
-    _, requests = api
-
-    result = await call_tool("decide_jam_claim", agent_id="a1", **arguments)
-
-    assert result.is_error
-    assert requests == []
 
 
 @pytest.mark.parametrize(
@@ -207,12 +163,12 @@ async def test_decide_jam_claim_needs_a_decision_and_a_reason(
                 "jam_id": "j1",
                 "proposition_id": "pr-1",
                 "offered": True,
-                "consent_version": 0,
+                "consent_version": 1,
             },
             "POST",
             f"{CONTRIBUTIONS}/pr-1",
             400,
-            "Consent to the current wording (version 1) is needed",
+            "Consent to the current wording (version 2) is needed",
         ),
         (
             "list_jam_claims",
@@ -221,14 +177,6 @@ async def test_decide_jam_claim_needs_a_decision_and_a_reason(
             CLAIMS,
             403,
             "Not authorized to access this knowledge agent",
-        ),
-        (
-            "decide_jam_claim",
-            {"agent_id": "a1", "claim_id": "x", "decision": "reject", "reason": "r"},
-            "POST",
-            f"{CLAIMS}/decide",
-            404,
-            "No such claim is proposed to this Knowledge Agent",
         ),
     ],
 )

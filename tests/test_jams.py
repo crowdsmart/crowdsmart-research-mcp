@@ -57,68 +57,79 @@ def jam(creator_id: str = USER_ID, status: str = "active") -> dict[str, object]:
     }
 
 
+def listed_jam(
+    jam_id: str, kind: str, public: bool, creator: str = "Grace Hopper"
+) -> dict[str, object]:
+    """A Jam as GET /api/collaborations/active lists it."""
+    return {
+        "id": jam_id,
+        "title": f"Pilot {jam_id}",
+        "description": "Should we expand the pilot?",
+        "status": "draft" if kind == "invited_pending" else "active",
+        "created_at": "2026-10-20",
+        "template_id": None,
+        "creator_id": USER_ID if kind == "created" else "u2",
+        "is_public": public,
+        "folder_id": None,
+        "community_id": "c1",
+        "type": kind,
+        "can_join": kind == "public",
+        "is_creator": kind == "created",
+        "is_contributor": kind == "contributing",
+        "creator_name": creator,
+    }
+
+
 async def test_list_jams_trims_each_jam(api: FakeApi):
     routes, requests = api
     routes["GET", "/api/collaborations/active"] = ok(
         {
             "collaborations": [
-                {
-                    "id": "j1",
-                    "title": "Pilot",
-                    "description": "Should we expand the pilot?",
-                    "status": "active",
-                    "created_at": "2026-10-20",
-                    "creator_id": USER_ID,
-                    "is_public": False,
-                    "results": {"collaboration_config": {"prompts": ["..."]}},
-                    "type": "created",
-                    "can_join": False,
-                    "creator_name": "Ada Lovelace",
-                },
-                {
-                    "id": "j2",
-                    "title": "Hiring plan",
-                    "description": "How many engineers should we hire?",
-                    "status": "active",
-                    "created_at": "2026-10-21",
-                    "creator_id": "u2",
-                    "is_public": True,
-                    "results": {"collaboration_config": {"prompts": ["..."]}},
-                    "type": "public",
-                    "can_join": True,
-                    "creator_name": "Grace Hopper",
-                },
+                listed_jam("j1", "created", public=False, creator="Ada Lovelace"),
+                listed_jam("j2", "public", public=True),
+                # Open to an invited person, although it is not a public Jam.
+                listed_jam("j3", "public", public=False),
+                # Listed because of the community, and closed to the caller.
+                listed_jam("j4", "private", public=False),
+                listed_jam("j5", "invited_pending", public=False),
             ],
-            "summary": {"total": 2},
+            "summary": {"total": 5, "public": 2, "private": 1, "created": 1},
         }
     )
 
     result = await call_tool("list_jams", community_id="c1")
 
-    assert requests[-1].url.params["user_id"] == USER_ID
-    assert requests[-1].url.params["community_id"] == "c1"
-    assert result.structured_content == {
-        "jams": [
-            {
-                "id": "j1",
-                "title": "Pilot",
-                "description": "Should we expand the pilot?",
-                "relation": "created",
-                "creator_name": "Ada Lovelace",
-                "created_at": "2026-10-20",
-                "public": False,
-            },
-            {
-                "id": "j2",
-                "title": "Hiring plan",
-                "description": "How many engineers should we hire?",
-                "relation": "public",
-                "creator_name": "Grace Hopper",
-                "created_at": "2026-10-21",
-                "public": True,
-            },
-        ]
+    # One request: CrowdSmart takes the caller from the key.
+    (request,) = requests
+    assert dict(request.url.params) == {"community_id": "c1"}
+    assert result.structured_content is not None
+    jams = result.structured_content["jams"]
+    assert jams[0] == {
+        "id": "j1",
+        "title": "Pilot j1",
+        "description": "Should we expand the pilot?",
+        "relation": "created",
+        "creator_name": "Ada Lovelace",
+        "created_at": "2026-10-20",
+        "public": False,
     }
+    assert [(jam["id"], jam["relation"], jam["public"]) for jam in jams[1:]] == [
+        ("j2", "public", True),
+        ("j3", "public", False),
+        ("j4", "private", False),
+        ("j5", "invited_pending", False),
+    ]
+
+
+async def test_list_jams_lists_the_jams_of_every_community_by_default(api: FakeApi):
+    routes, requests = api
+    routes["GET", "/api/collaborations/active"] = ok({"collaborations": []})
+
+    result = await call_tool("list_jams")
+
+    (request,) = requests
+    assert dict(request.url.params) == {}
+    assert result.structured_content == {"jams": []}
 
 
 async def test_get_jam_shows_its_prompts_in_order(api: FakeApi):
@@ -344,6 +355,98 @@ async def test_get_jam_results_returns_the_summary(api: FakeApi):
 
     assert result.structured_content == summary
     assert [request.url.path for request in requests] == [f"{JAM}/summary"]
+
+
+# The replies of the routes behind get_jam_agents_waiting and get_jam_fault_line
+# (agent_engagement_endpoints.agents_waiting, jam_fault_line.fault_line).
+WAITING: dict[str, object] = {
+    "jam_id": "j1",
+    "step": "review",
+    "agents": [
+        {"agent_id": "a2", "name": "Economist", "why": "the review failed twice"}
+    ],
+    "last_activity": "2026-12-12T10:00:00+00:00",
+    "working": False,
+    "may_carry_on": True,
+}
+NOBODY_WAITED_FOR: dict[str, object] = {
+    "jam_id": "j1",
+    "step": None,
+    "agents": [],
+    "last_activity": None,
+    "working": False,
+    "may_carry_on": False,
+}
+
+
+def side(member: str, position: float) -> dict[str, object]:
+    """One side of a fault line: its members and its cited reasons."""
+    return {
+        "members": [{"id": f"id-{member}", "name": member, "position": position}],
+        "citations_within": 0,
+        "reasons": [
+            {
+                "id": f"pr-{member}",
+                "text": "Uptake is strong.",
+                "author": f"id-{member}",
+                "author_name": member,
+                "prompt_order": 0,
+                "cited": 1,
+                "from_own_side": 0,
+                "from_other_side": 1,
+            }
+        ],
+        "reasons_not_cited": 0,
+    }
+
+
+FAULT_LINE: dict[str, object] = {
+    "jam_id": "j1",
+    "rule": "Each citation counts one. The two sides are the signs of...",
+    "participants": 3,
+    "citations": 3,
+    "left_out": {"citations_of_seed_reasons": 2},
+    "connected": True,
+    "pieces": None,
+    "fiedler_value": 1.0,
+    "next_value": 3.0,
+    "sides": [side("Economist", 0.7), side("Grace Hopper", -0.7)],
+    "on_the_line": [{"id": "id-Ada", "name": "Ada Lovelace"}],
+    "citations_across": 1,
+    "why_not": None,
+}
+NO_FAULT_LINE: dict[str, object] = {
+    **FAULT_LINE,
+    "participants": 2,
+    "connected": None,
+    "fiedler_value": None,
+    "next_value": None,
+    "sides": None,
+    "on_the_line": [],
+    "citations_across": None,
+    "why_not": "A fault line needs at least three participants who gave or cited a reason.",
+}
+
+
+@pytest.mark.parametrize(
+    ("tool", "path", "reply"),
+    [
+        ("get_jam_agents_waiting", f"{JAM}/agents-waiting", WAITING),
+        ("get_jam_agents_waiting", f"{JAM}/agents-waiting", NOBODY_WAITED_FOR),
+        ("get_jam_fault_line", f"{JAM}/fault-line", FAULT_LINE),
+        ("get_jam_fault_line", f"{JAM}/fault-line", NO_FAULT_LINE),
+    ],
+)
+async def test_a_jam_tool_returns_what_crowdsmart_works_out(
+    api: FakeApi, tool: str, path: str, reply: dict[str, object]
+):
+    routes, requests = api
+    routes["GET", path] = ok(reply)
+
+    result = await call_tool(tool, jam_id="j1")
+
+    assert result.structured_content == reply
+    assert [request.url.path for request in requests] == [path]
 
 
 def proposition(

@@ -56,12 +56,13 @@ list_knowledge_agents and ask with ask_knowledge_agent. In an answer, a sentence
 ends with a citation such as [1] is evidence, checked against that passage. A sentence \
 without a citation is the agent's reasoning, which is not checked. Use read_document to \
 check a cited source. A citation with "jam_claim" is a person's or an agent's claim \
-from a Jam that the agent's owner accepted: it has no document to read. \
+from a Jam, offered by its author: it has no document to read. \
 ask_knowledge_agent with verbose shows the evidence checks, passage counts and \
 settings. ask_knowledge_agent with as_of answers only from the documents published on \
 or before that day (list_document_dates shows the dates): show its notices with the \
 answer. get_knowledge_agent_causal_map shows the causal claims that CrowdSmart read in \
-an agent's documents, and get_answer_claims the claims behind one answer. Deleting a \
+an agent's documents, and get_answer_claims the claims behind one answer. \
+get_agent_history shows what an agent of yours, or you, did and was asked. Deleting a \
 document cannot be undone.""",
 )
 
@@ -73,13 +74,15 @@ other's responses. To have agents discuss a topic, create a few agents with \
 create_knowledge_agent, each with its own perspective and documents. Then create a Jam \
 with its prompts and their agent_ids (create_jam), and launch it (launch_jam). The \
 agents work in the background: they answer the prompts in order, and each prompt waits \
-for every review of the one before. get_jam_results shows the progress so far; \
-get_jam_responses shows what each agent wrote, with its author_id and citations. If \
-the agents stop before every prompt is answered and reviewed, carry_on_jam_agents \
-takes them on from where they stand. Launch one Jam at a time when Jams share \
-agents, and wait for its agents before the next. People take part in the CrowdSmart \
-app: invite_to_jam invites them, and submit_jam_response gives your own response, in \
-the user's words only. Launching a Jam sends invitation emails and cannot be undone: \
+for every review of the one before. get_jam_agents_waiting shows the agents that the \
+Jam waits for, and get_jam_results the results so far; get_jam_responses shows what \
+each agent wrote, with its author_id and citations. If the agents stop before every \
+prompt is answered and reviewed, carry_on_jam_agents takes them on from where they \
+stand. get_jam_fault_line shows the two sides that the reviews divide the participants \
+into. Launch one Jam at a time when Jams share agents, and wait for its agents before \
+the next. People take part in the CrowdSmart app: invite_to_jam invites them, and \
+submit_jam_response gives your own response, in the user's words only. Launching a Jam \
+cannot be undone, and it sends invitation emails unless send_invitations is false: \
 launch a Jam, and invite people, only when the user asks for it.""",
     requires=("knowledge_agents",),
 )
@@ -206,14 +209,14 @@ past run of yours. A KMA's perspective models are not model versions: get_kma_mo
 jam_claims = Toolset(
     "jam_claims",
     """\
-A contribution to a Jam can be offered to the Knowledge Agents that took part, to \
-become claims in their causal maps. list_my_jam_contributions lists your \
+A contribution to a Jam can be offered to the Knowledge Agents chosen for the Jam. Its \
+claims then join their causal maps (get_knowledge_agent_causal_map) under its author's \
+name, and their answers may state them. No agent's owner accepts or rejects a claim: \
+it stays until the author withdraws the offer. list_my_jam_contributions lists your \
 contributions to a Jam, and those of your agents, with the consent wording. \
 offer_jam_contribution offers one, or withdraws the offer: show the person the consent \
 wording word for word, and offer only when they agree to it in the conversation. \
-list_jam_claims lists the claims offered to an agent you own, and decide_jam_claim \
-accepts or rejects one, with the owner's reason. An accepted claim appears in the \
-agent's causal map (get_knowledge_agent_causal_map) and can be cited in its answers.""",
+list_jam_claims lists the claims from Jams that an agent of yours holds.""",
     requires=("jams",),
 )
 

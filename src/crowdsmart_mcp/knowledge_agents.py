@@ -21,11 +21,31 @@ AGENTS = "/api/knowledge-agents"
 MODES = {"generative": "foundation_assisted", "referenced": "strict_corpus"}
 Mode = Literal["generative", "referenced"]
 
-# The digest of the document set of an as-of answer. An empty value is refused here,
-# because the API takes one as no set and would give the claims of today's map.
+# The digest of the document set of an as-of answer, as the answer records it. The API
+# refuses an empty one (error 422) and one that it does not know (error 404).
 DocumentSet = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 # A publication date: a day (2026-03-14), a month (2026-03) or a year (2026).
 PublicationDate = Annotated[str, Field(pattern=r"^\d{4}(-\d{2}(-\d{2})?)?$")]
+
+# The kinds of entry in a history. The API answers any other kind with an empty page.
+HistoryKind = Literal[
+    "asked",
+    "asked_an_agent",
+    "jam_response",
+    "review_given",
+    "review_received",
+    "reply_asked",
+    "reply_given",
+    "document_read",
+    "wiki_changed",
+    "model_published",
+    "build_started",
+    "refit_started",
+    "revision_started",
+    "rolled_back",
+    "forecast_frozen",
+    "case_resolved",
+]
 
 # How long upload_document waits for text extraction: under the 60-second request
 # timeout that many MCP clients use, so that the client still gets the document_id.
@@ -265,8 +285,8 @@ async def ask_knowledge_agent(
     is not checked against the passages.
     Referenced mode returns the cited passages word for word, with no model writing.
     When the documents do not cover the question, the agent says so. A citation
-    with "jam_claim" is a claim from a Jam that the agent's owner accepted, with
-    who made it: it is not a document, so read_document cannot check it.
+    with "jam_claim" is a claim from a Jam, offered by its author, with who made
+    it: it is not a document, so read_document cannot check it.
 
     "confidence" is a number from 0 to 1 about the passages. It does not show
     whether the answer is right. In a written answer it is the highest
@@ -330,9 +350,6 @@ async def ask_knowledge_agent(
       claims given to the writer. For an as-of answer, "as_of" records the day,
       the counts of documents read and left out, and the digests of the
       document set.
-
-    An agent on CrowdSmart's deprecated adaptive-learning module is not
-    supported: CrowdSmart refuses the question (error 422).
 
     Args:
         agent_id: Knowledge Agent ID, from list_knowledge_agents.
@@ -626,12 +643,13 @@ async def get_knowledge_agent_causal_map(agent_id: Id) -> dict[str, Any]:
     and its strength is not a probability: show "note" and "strength_note"
     with the map, and check a claim against its quote. "status" says how many
     documents are read, queued or failed, and when the map was built: a map
-    with documents still queued is not whole. "jam_arrows" are the links that
-    rest on claims from Jams that the agent's owner accepted. They are shown
-    apart from the documents' ("jam_note"). "settings" gives the agent's two
-    map settings (update_knowledge_agent). This reads only and calls no
-    model. The reply leaves out the map's drawing data, which repeats the
-    arrows, and it can still be large.
+    with documents still queued is not whole. Claims from Jams, offered by
+    their authors, are shown apart from the documents' claims ("jam_note"): as
+    "jam_claims" on an arrow that they agree with, whose counts and strength
+    they do not change, and otherwise in "jam_arrows". "settings" gives the
+    agent's two map settings (update_knowledge_agent). This reads only and
+    calls no model. The reply leaves out the map's drawing data, which repeats
+    the arrows, and it can still be large.
 
     Args:
         agent_id: ID of a Knowledge Agent you can read, from
@@ -684,3 +702,56 @@ async def get_answer_claims(
     if document_set is not None:
         body["document_set"] = document_set
     return await api.call("POST", f"{AGENTS}/{agent_id}/kar/behind", json=body)
+
+
+@knowledge_agents.tool(annotations=READS)
+async def get_agent_history(
+    agent_id: Id | None = None,
+    limit: Annotated[int, Field(ge=1, le=500)] = 20,
+    before: str | None = None,
+    kinds: list[HistoryKind] | None = None,
+) -> dict[str, Any]:
+    """Show the history of an agent of yours, or your own: the questions, Jam responses, reviews and changes that CrowdSmart recorded.
+
+    "entries" are newest first. Each has its "kind" and its time "at", in UTC;
+    entries with no recorded time come last. "counts" gives the number of
+    entries of each kind in the whole history, not only on this page. Show
+    "not_included" with the history as it is: it says what CrowdSmart does not
+    record here.
+
+    "more" is true when older entries remain. For the next page, give the last
+    entry's "at" as before. An entry that has the same time, or no time, is
+    then left out: to be sure of every entry, ask for a larger page instead.
+
+    A person's history is only for that person. An agent's is for its owner
+    and for those who may change the agent. An administrator can read any. It
+    holds the ratings and comments of reviews, and never names the reviewer.
+    A question that you ask with ask_knowledge_agent is in the agent's
+    history and not in yours, because the tool does not say who asks.
+
+    A KMA's sealed records are not here in full: get_kma_history,
+    get_kma_published_version, get_kma_build_record and
+    get_kma_frozen_forecast (kma_history toolset) give them.
+
+    Args:
+        agent_id: ID of an agent of yours, from list_knowledge_agents, or of a
+            KMA of yours. Omit for your own history.
+        limit: The most entries to return, 1 to 500 (default 20). An entry can
+            hold a whole answer.
+        before: Only entries older than this time (ISO 8601).
+        kinds: Only entries of these kinds. "asked" is a question to the
+            agent, and "asked_an_agent" one that a person asked. "reply_asked"
+            and "reply_given" are follow-up questions on a Jam response.
+            "document_read" is a document read into the agent's causal map, and
+            "wiki_changed" a change to a person's wiki. "model_published" and
+            the kinds after it are a KMA's.
+    """
+    if agent_id is None:
+        user = await api.me()
+        agent_id = user["user_id"]
+    params: dict[str, Any] = {"limit": limit}
+    if before is not None:
+        params["before"] = before
+    if kinds is not None:
+        params["kind"] = kinds
+    return await api.call("GET", f"/api/participants/{agent_id}/history", params=params)

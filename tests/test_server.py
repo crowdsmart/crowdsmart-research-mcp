@@ -35,6 +35,7 @@ TOOLS: dict[str, set[str]] = {
         "set_document_publication_date",
         "get_knowledge_agent_causal_map",
         "get_answer_claims",
+        "get_agent_history",
     },
     "jams": {
         "list_jams",
@@ -42,8 +43,10 @@ TOOLS: dict[str, set[str]] = {
         "create_jam",
         "launch_jam",
         "add_agents_to_jam",
+        "get_jam_agents_waiting",
         "get_jam_results",
         "get_jam_responses",
+        "get_jam_fault_line",
         "carry_on_jam_agents",
         "invite_to_jam",
         "submit_jam_response",
@@ -142,7 +145,6 @@ TOOLS: dict[str, set[str]] = {
         "list_my_jam_contributions",
         "offer_jam_contribution",
         "list_jam_claims",
-        "decide_jam_claim",
     },
 }
 ALL_TOOLS = {tool for tools in TOOLS.values() for tool in tools}
@@ -175,8 +177,10 @@ READ_ONLY = {
     "list_document_dates",
     "list_jams",
     "get_jam",
+    "get_jam_agents_waiting",
     "get_jam_results",
     "get_jam_responses",
+    "get_jam_fault_line",
     "list_kma_domains",
     "get_kma_domain",
     "get_kma_scoreboard",
@@ -210,6 +214,7 @@ READ_ONLY = {
     "list_models",
     "get_knowledge_agent_causal_map",
     "get_answer_claims",
+    "get_agent_history",
     "list_my_jam_contributions",
     "list_jam_claims",
 }
@@ -248,7 +253,6 @@ DESTRUCTIVE = {
     "state_kma_lesson",
     "withdraw_kma_lesson",
     "offer_jam_contribution",
-    "decide_jam_claim",
 }
 # Not read-only, because they can queue model calls on CrowdSmart's worker.
 QUEUE_ONLY = {
@@ -383,8 +387,16 @@ def test_instructions_cover_only_the_chosen_toolsets():
 
 
 # Words of the instructions that look like tool names and are not: the toolsets,
-# two arguments and three reply fields.
-NOT_TOOLS = {*TOOLS, "agent_ids", "as_of", "author_id", "jam_claim", "run_id"}
+# three arguments and three reply fields.
+NOT_TOOLS = {
+    *TOOLS,
+    "agent_ids",
+    "as_of",
+    "send_invitations",
+    "author_id",
+    "jam_claim",
+    "run_id",
+}
 
 
 def test_the_instructions_name_only_tools_that_exist():
@@ -399,10 +411,10 @@ def test_the_instructions_name_only_tools_that_exist():
 @pytest.mark.parametrize(
     ("toolsets", "count"),
     [
-        (None, 39),
-        ("all", 113),
-        ("kma_build,kma_cases", 89),
-        ("kma_build,kma_cases,kma_learning", 101),
+        (None, 42),
+        ("all", 115),
+        ("kma_build,kma_cases", 92),
+        ("kma_build,kma_cases,kma_learning", 104),
         ("models", 4),
     ],
 )
@@ -564,6 +576,13 @@ async def test_unexpected_responses_are_reported(
         ("delete_document", {"agent_id": "a1?force_delete=true#", "document_id": "d1"}),
         ("list_documents", {"agent_id": "a1%2F..%2F"}),
         ("launch_jam", {"jam_id": "j1/../../human-auth/api-key"}),
+        ("get_jam_agents_waiting", {"jam_id": "j1/../j2"}),
+        ("get_jam_fault_line", {"jam_id": "j1?x=1#"}),
+        ("get_agent_history", {"agent_id": "a1/../../human-auth/api-key"}),
+        ("get_agent_history", {"agent_id": "a1", "limit": 0}),
+        ("get_agent_history", {"agent_id": "a1", "limit": 501}),
+        # CrowdSmart answers a kind that it does not know with an empty page.
+        ("get_agent_history", {"agent_id": "a1", "kinds": ["answered"]}),
         ("read_document", {"agent_id": "a1", "document_id": "d1", "max_chars": -1}),
         ("get_kma_domain", {"domain_id": "d1/../../human-auth/api-key"}),
         ("get_kma_forecast", {"agent_id": "a1", "case_id": "c1?agent=x#"}),

@@ -38,8 +38,9 @@ async def add_kma_case(
     published on or before the as-of date.
 
     Args:
-        domain_id: A domain you own, or one that a KMA of yours is attached to
-            (a KMA that is not archived).
+        domain_id: A domain you own, or one that a KMA of yours is attached to.
+            When that KMA is archived, CrowdSmart refuses (error 409) until it
+            is restored.
         case_id: The case's ID: letters, digits, _ or - (at most 60).
         title: A short title.
         question: The question, for example "Will the FDA approve X by 30 October 2026?".
@@ -74,8 +75,9 @@ async def set_kma_case_profile(
     A forecast already frozen keeps the case as it was when it was frozen.
 
     Args:
-        domain_id: A domain you own, or one that a KMA of yours is attached to
-            (a KMA that is not archived).
+        domain_id: A domain you own, or one that a KMA of yours is attached to.
+            When that KMA is archived, CrowdSmart refuses (error 409) until it
+            is restored.
         case_id: An open case of the domain.
         field: One of the domain's profile fields, from get_kma_domain.
         value: The field's new value, of the field's type.
@@ -138,19 +140,25 @@ async def set_kma_case_freeze_date(
 
     The freeze date is part of the case's schedule, with the list of documents
     that the worker collects as the case's evidence and the most text kept
-    from each. CrowdSmart replaces the whole schedule at once, so this tool
-    reads the case's schedule and sends its max_chars and evidence back as they
-    are. For a case with no schedule yet, give both here, and only as the
-    domain's owner gave them: the worker fetches each link in evidence and
-    stores it as approved, tagged evidence of the case, with no review. This
-    tool cannot change them afterwards.
+    from each. Setting or removing the date keeps both as they are. While a
+    build request that gives the case a schedule is open, CrowdSmart puts the
+    request's own freeze date back.
+
+    For a case with no schedule yet, give max_chars and evidence too, and only
+    as the domain's owner gave them: the worker fetches each link in evidence
+    and stores it as approved, tagged evidence of the case, with no review.
+    Without them, CrowdSmart refuses (error 409, "this case has no schedule
+    yet"). It answers the same for a case ID that the domain does not have:
+    check the ID with get_kma_domain first. This tool does not replace the
+    max_chars or evidence of a schedule that it finds.
 
     Args:
         domain_id: A domain you own.
         case_id: An open case of the domain.
         freeze_at: The freeze time, with its time zone, for example
             "2026-12-15T18:00:00-08:00". It must be still to come. Omit both
-            times to remove the freeze date.
+            times to remove the freeze date. A schedule with no date then
+            stays as it is.
         freeze_by: The latest time at which a freeze still counts, with its
             time zone: at or after freeze_at. Give both times or neither.
         max_chars: Only for a case with no schedule: the most characters kept
@@ -165,39 +173,27 @@ async def set_kma_case_freeze_date(
             "A freeze date is two times: give freeze_at and freeze_by, or neither to "
             + "remove the freeze date."
         )
-    listed = await api.call("GET", f"{DOMAINS}/{domain_id}/schedules")
-    schedule: dict[str, Any] | None = listed["schedules"].get(case_id)
-    if schedule is not None:
-        if max_chars is not None or evidence is not None:
+    body: dict[str, Any] = {}
+    if freeze_at is not None:
+        body = {"freeze_at": freeze_at, "freeze_by": freeze_by}
+    if max_chars is not None or evidence is not None:
+        if freeze_at is None:
+            raise ToolError(
+                "max_chars and evidence make a case's first schedule, with a freeze "
+                + "date: give freeze_at and freeze_by too, or leave both out."
+            )
+        # The worker stores each listed link as approved evidence, so this tool does
+        # not replace the list of a schedule that is already there.
+        listed = await api.call("GET", f"{DOMAINS}/{domain_id}/schedules")
+        if listed["schedules"].get(case_id) is not None:
             raise ToolError(
                 f"Case {case_id} has a schedule: this tool keeps its max_chars and "
                 + "evidence as they are, so leave both out."
             )
-        if freeze_at is None and "freeze_at" not in schedule:
-            raise ToolError(f"Case {case_id} has no freeze date to remove.")
-        body: dict[str, Any] = {
-            "max_chars": schedule["max_chars"],
-            "evidence": [
-                {key: item[key] for key in ("title", "url", "published")}
-                for item in schedule["evidence"]
-            ],
-        }
-    elif case_id not in (await api.call("GET", f"{DOMAINS}/{domain_id}"))["cases"]:
-        raise ToolError(
-            f"Domain {domain_id} has no case {case_id}. Find its cases with "
-            + "get_kma_domain."
-        )
-    elif freeze_at is None:
-        raise ToolError(f"Case {case_id} has no freeze date to remove.")
-    elif max_chars is None or evidence is None:
-        raise ToolError(
-            f"Case {case_id} has no schedule yet, and a freeze date is part of one: "
-            + "give max_chars and evidence too (an empty evidence list for none)."
-        )
-    else:
-        body = {"max_chars": max_chars, "evidence": evidence}
-    if freeze_at is not None:
-        body |= {"freeze_at": freeze_at, "freeze_by": freeze_by}
+        if max_chars is not None:
+            body["max_chars"] = max_chars
+        if evidence is not None:
+            body["evidence"] = evidence
     path = f"{DOMAINS}/{domain_id}/cases/{case_id}/schedule"
     result = await api.call("POST", path, json=body)
     return {"case_id": case_id, "schedule": result["schedule"]}
@@ -267,8 +263,9 @@ async def freeze_kma_forecast(
 async def get_kma_case_freezes(domain_id: Id, case_id: Id) -> dict[str, Any]:
     """Show where a case's forecast stands: whether it is open, its dates, and every freeze of each KMA.
 
-    For the owner of the domain or of one of its KMAs that is not archived.
-    "open" is false once the case is resolved or not scored, or once its set freeze date has passed.
+    For the owner of the domain or of one of its KMAs, archived or not. "open"
+    is false once the case is resolved or not scored, or once its set freeze
+    date has passed.
     "as_of_history" lists each move of the as-of date. "freeze_date" is the set
     freeze date, or null: its two times, whether it is "fixed" (the freeze
     time has come) and whether it has "passed". "schedule" has the case's
@@ -301,24 +298,26 @@ async def start_kma_case_jam(
 ) -> dict[str, Any]:
     """Start the panel's Jam on a case: a draft Jam among KMAs of the domain and the people invited.
 
-    For the owner of the domain or of one of its KMAs that is not archived.
-    The Jam's first prompt is the case's question, asking for the probability of the domain's target
-    state. Its second asks the question again of those who have read the
-    others' reasons, and its score is the panel's collective forecast. The
-    domain's criteria follow, each a prompt. Each KMA answers the case's
-    question, both times, from its model, and the criteria from its documents.
-    Only a Jam started here does that: in a Jam made with create_jam, a KMA
-    answers from its documents. A KMA whose forecast has readings waiting
-    gives no answer: check get_kma_forecast for each KMA first.
+    For the owner of the domain or of one of its KMAs. When that KMA is
+    archived, CrowdSmart refuses (error 409) until it is restored. The Jam's
+    first prompt is the case's question, asking for the probability of the
+    domain's target state. Its second asks the question again of those who
+    have read the others' reasons, and its score is the panel's collective
+    forecast. The domain's criteria follow, each a prompt. Each KMA answers
+    the case's question, both times, from its model, and the criteria from its
+    documents. Only a Jam started here does that: in a Jam made with
+    create_jam, a KMA answers from its documents. A KMA whose forecast has
+    readings waiting gives no answer: check get_kma_forecast for each KMA
+    first.
 
     The reply is a draft, and nothing is sent. You are its creator. Check it
     with get_jam ("url" is its page and "edit_url" its editor), then launch it
     with launch_jam, which sends the invitations, only when the user asks.
-    Follow it with get_jam_results, then read its model with
-    get_kma_case_collective, which also says which agents the Jam still waits
-    for. A KMA's second answer reads its readings again against the others'
-    reasons, on CrowdSmart's worker: when that takes longer than the Jam
-    waits, the KMA has not failed, and carry_on_jam_agents asks it again.
+    Follow its agents with get_jam_agents_waiting, then read its model with
+    get_kma_case_collective. A KMA's second answer reads its readings again
+    against the others' reasons, on CrowdSmart's worker: when that takes
+    longer than the Jam waits, the KMA has not failed, and carry_on_jam_agents
+    asks it again.
 
     CrowdSmart refuses (error 409) a domain whose outcome names no target
     state (set_kma_domain_target, kma_build toolset), a KMA that is not active
@@ -347,16 +346,16 @@ async def get_kma_case_collective(
 ) -> dict[str, Any]:
     """Show a case's collective model: the panel's forecast from its Jam, and what the forecast is measured against.
 
-    For the owner of the domain or of one of its KMAs that is not archived.
-    "forecast" is the panel's number: the probability of the "target" state, which is the score
-    of the Jam's last pass, each answer weighted by its relevance. It is null,
-    with "forecast_why_not", while there is none. "comparators" are what the
-    forecast is measured against, and none of them is the panel's number: each
-    member KMA's own forecast, the members' equal average, the Jam's answers
-    averaged equally and, in a Jam of two passes, the first pass. A member's
-    own forecast is worked out as it stands now, so asking queues the readings
-    that it still lacks on CrowdSmart's worker, for every active KMA of the
-    domain.
+    For the owner of the domain or of one of its KMAs, archived or not.
+    "forecast" is the panel's number: the probability of the "target" state,
+    which is the score of the Jam's last pass, each answer weighted by its
+    relevance. It is null, with "forecast_why_not", while there is none.
+    "comparators" are what the forecast is measured against, and none of them
+    is the panel's number: each member KMA's own forecast, the members' equal
+    average, the Jam's answers averaged equally and, in a Jam of two passes,
+    the first pass. A member's own forecast is worked out as it stands now, so
+    asking queues the readings that it still lacks on CrowdSmart's worker, for
+    every active KMA of the domain.
 
     "jams" lists the Jams started on the case, "accepted" names the one whose
     model the owner accepted, and "shown" the one that this reply shows: the
@@ -368,10 +367,24 @@ async def get_kma_case_collective(
     "step" ("answer" or "review"), the prompt, the "agents" waited for, "why"
     where a reason is recorded (for example, a KMA's readings are still with
     the worker) and when one of them was last heard of. It says what is not
-    done, not whether the agents are at work on it: when "last_activity" is
-    long past, the Jam's creator can take them on with carry_on_jam_agents,
-    as the user decides. "failed_reviews" lists the agents whose review
-    failed.
+    done, not whether the agents are at work on it. get_jam_agents_waiting
+    says whether CrowdSmart is at work on the Jam now, and
+    carry_on_jam_agents takes stopped agents on, as the user decides.
+    "failed_reviews" lists the agents whose review failed.
+
+    "disagreement" in the model shows where the member KMAs differ on the
+    case's question, or is null when no answer has the record for it.
+    "members" gives each KMA's factors, the strongest first, with the "effect"
+    of each on that KMA's own estimate and its "direction". "both_ways" lists
+    quoted words that one member reads for a factor that moves its estimate up
+    and another for one that moves its estimate down: each reads them for its
+    own factor, so both can be right. Many effects are real but very small: do
+    not present such a factor as a push.
+
+    A citation in "reasons" has the wrong "agent_id" and "download_url" when a
+    KMA cites a document that another KMA of the domain holds: they name the
+    KMA that cites it, not the one that holds it.
+
     "movement" gives each participant's first and second answer. "freezes"
     lists every freeze of the collective forecast, "frozen" is the one in
     force, and "score" its score once the case resolves: a mean over the days
@@ -380,8 +393,8 @@ async def get_kma_case_collective(
     them, so say so with them. The reply can be large.
 
     A member of the domain's cohort who owns none of its KMAs gets the model
-    with "blind": true and no probability, relevance or score. Give such a
-    person no number from elsewhere either.
+    with "blind": true and no probability, relevance, score or "disagreement".
+    Give such a person no number from elsewhere either.
 
     Args:
         domain_id: The domain.
@@ -449,22 +462,22 @@ async def freeze_kma_case_collective(domain_id: Id, case_id: Id) -> dict[str, An
 async def get_kma_panel_record(domain_id: Id) -> dict[str, Any]:
     """Show a panel's record: each case's collective forecast, and its score against each comparator.
 
-    For the owner of the domain or of one of its KMAs that is not archived.
-    "cases" gives, for each case, the number of Jams started on it, the Jam "accepted", the forecast
-    "frozen" (its probability, when, of which Jam, and how many freezes there
-    were) and, once the case resolves, its "score": the Brier score and the
-    bits of the collective forecast and of each comparator, as means over the
-    days each freeze stood. "collective" and "comparators" give the means over
-    the "scored" cases, each with its number of "cases". A comparator's
-    "gain_bits" is its bits less the collective's: positive when the
-    collective forecast did better. The comparators are each member KMA's own
-    forecast ("member:<id>", named in "names"), the members' equal average, the
-    Jam's answers averaged equally and, for a Jam of two passes, the first
-    pass by relevance and averaged equally. The record claims no trend and no
-    difference: give each mean with its number of cases, and claim nothing
-    that a few cases cannot show. "assumptions" lists the forecasting settings
-    that CrowdSmart marks as not yet settled: every score rests on them, so
-    say so with the scores.
+    For the owner of the domain or of one of its KMAs, archived or not.
+    "cases" gives, for each case, the number of Jams started on it, the Jam
+    "accepted", the forecast "frozen" (its probability, when, of which Jam,
+    and how many freezes there were) and, once the case resolves, its "score":
+    the Brier score and the bits of the collective forecast and of each
+    comparator, as means over the days each freeze stood. "collective" and
+    "comparators" give the means over the "scored" cases, each with its number
+    of "cases". A comparator's "gain_bits" is its bits less the collective's:
+    positive when the collective forecast did better. The comparators are each
+    member KMA's own forecast ("member:<id>", named in "names"), the members'
+    equal average, the Jam's answers averaged equally and, for a Jam of two
+    passes, the first pass by relevance and averaged equally. The record
+    claims no trend and no difference: give each mean with its number of
+    cases, and claim nothing that a few cases cannot show. "assumptions" lists
+    the forecasting settings that CrowdSmart marks as not yet settled: every
+    score rests on them, so say so with the scores.
 
     Args:
         domain_id: The domain.
