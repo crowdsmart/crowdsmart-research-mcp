@@ -135,8 +135,8 @@ cases, and CrowdSmart makes the panel of KMAs. Follow it with get_kma_build_requ
 accept a drafted brief with accept_kma_build_brief, and publish each build with \
 decide_kma_build. set_kma_domain_subject, set_kma_domain_target and \
 set_kma_domain_criteria set what an existing domain lacks. get_kma_switches and \
-set_kma_switch show and set how a KMA forecasts and learns. archive_kma takes a KMA \
-out of work, and restore_kma brings it back. To repair a model that was built from a \
+set_kma_switch show and set how a KMA forecasts and learns. archive_kma archives a \
+KMA, and restore_kma brings it back. To repair a model that was built from a \
 source since withdrawn or changed: get_kma_stale_sources, start_kma_source_repair and \
 get_kma_source_repair, then publish with publish_kma_source_repair, never with \
 decide_kma_build. publish_kma_refit publishes a refit. Attaching a KMA to a domain \
