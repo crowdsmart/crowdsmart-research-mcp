@@ -24,12 +24,16 @@ from crowdsmart_mcp.app import jams
 async def list_jams(community_id: str | None = None) -> dict[str, Any]:
     """List the active Jams you can see, and the draft Jams that you are invited to.
 
-    "relation" is "created" (you made it), "contributing" (you have joined
-    it), "public" (open to you, and you have not joined it), "invited_pending"
-    (a draft that you are invited to) or "private". A "public" Jam is open to
-    anyone when its own "public" is true, and otherwise to you by invitation.
-    A "private" Jam is listed because it belongs to a community of yours. Only
-    an administrator can read it: the other Jam tools refuse it to anyone else
+    "status" is "active", or "draft" for a Jam that is not launched yet.
+    "relation" is "created" (you made it), "contributing" (you are registered
+    in it), "public" (open to you, and you are not registered in it),
+    "invited_pending" (a draft that you are invited to, and not registered in)
+    or "private". CrowdSmart registers an invited person who has an account
+    when the draft is made. So "contributing" can be a draft, and does not
+    show that you have responded. A "public" Jam is open to anyone when its
+    own "public" is true, and otherwise to you by invitation. A "private" Jam
+    is listed because it belongs to a community of yours. Only an
+    administrator can read it: the other Jam tools refuse it to anyone else
     (error 403). Your own drafts are not listed until you launch them.
 
     Args:
@@ -45,6 +49,7 @@ def _jam_summary(jam: dict[str, Any]) -> dict[str, Any]:
         "id": jam["id"],
         "title": jam["title"],
         "description": jam.get("description"),
+        "status": jam["status"],
         "relation": jam["type"],
         "creator_name": jam.get("creator_name"),
         "created_at": jam["created_at"],
