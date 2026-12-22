@@ -360,8 +360,7 @@ async def test_set_kma_case_freeze_date_makes_the_schedule_of_a_case_with_none(
         ({"max_chars": 8000, "evidence": []}, "with a freeze date"),
         # The worker stores each listed link as approved evidence, so a
         # schedule's own list is not replaced here.
-        ({**TIMES, "max_chars": 500}, "leave both out"),
-        ({**TIMES, "evidence": []}, "leave both out"),
+        ({**TIMES, "max_chars": 500, "evidence": []}, "leave both out"),
     ],
 )
 async def test_set_kma_case_freeze_date_does_not_replace_an_evidence_list(
@@ -378,6 +377,25 @@ async def test_set_kma_case_freeze_date_does_not_replace_an_evidence_list(
 
     assert message in error_text(result)
     assert not [r for r in requests if r.method == "POST"]
+
+
+@pytest.mark.parametrize("half", [{"max_chars": 500}, {"evidence": []}])
+async def test_set_kma_case_freeze_date_refuses_half_of_a_first_schedule(
+    api: FakeApi, half: dict[str, object]
+):
+    routes, requests = api
+    routes["GET", f"{DOMAINS}/rates/schedules"] = ok(schedules(None))
+    routes["POST", f"{CASE}/schedule"] = ok({"schedule": {**TIMES, **half}})
+
+    result = await call_tool(
+        "set_kma_case_freeze_date", domain_id="rates", case_id="c1", **TIMES, **half
+    )
+
+    # CrowdSmart takes one of the two only for a case that has a schedule. So a
+    # request with one could only replace that field of a schedule that someone
+    # made after the read, for example their evidence list with an empty one.
+    assert "both max_chars and evidence" in error_text(result)
+    assert requests == []
 
 
 async def test_get_kma_case_freezes_returns_the_view_with_its_assumptions(
