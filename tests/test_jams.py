@@ -58,14 +58,18 @@ def jam(creator_id: str = USER_ID, status: str = "active") -> dict[str, object]:
 
 
 def listed_jam(
-    jam_id: str, kind: str, public: bool, creator: str = "Grace Hopper"
+    jam_id: str,
+    kind: str,
+    public: bool,
+    creator: str = "Grace Hopper",
+    status: str = "active",
 ) -> dict[str, object]:
     """A Jam as GET /api/collaborations/active lists it."""
     return {
         "id": jam_id,
         "title": f"Pilot {jam_id}",
         "description": "Should we expand the pilot?",
-        "status": "draft" if kind == "invited_pending" else "active",
+        "status": status,
         "created_at": "2026-10-20",
         "template_id": None,
         "creator_id": USER_ID if kind == "created" else "u2",
@@ -91,9 +95,19 @@ async def test_list_jams_trims_each_jam(api: FakeApi):
                 listed_jam("j3", "public", public=False),
                 # Listed because of the community, and closed to the caller.
                 listed_jam("j4", "private", public=False),
-                listed_jam("j5", "invited_pending", public=False),
+                listed_jam("j5", "invited_pending", public=False, status="draft"),
+                # CrowdSmart registers an invited person who has an account when
+                # the draft is made, so a draft can be "contributing" too.
+                listed_jam("j6", "contributing", public=False, status="draft"),
+                listed_jam("j7", "contributing", public=False),
             ],
-            "summary": {"total": 5, "public": 2, "private": 1, "created": 1},
+            "summary": {
+                "total": 7,
+                "public": 2,
+                "private": 1,
+                "created": 1,
+                "contributing": 2,
+            },
         }
     )
 
@@ -108,16 +122,21 @@ async def test_list_jams_trims_each_jam(api: FakeApi):
         "id": "j1",
         "title": "Pilot j1",
         "description": "Should we expand the pilot?",
+        "status": "active",
         "relation": "created",
         "creator_name": "Ada Lovelace",
         "created_at": "2026-10-20",
         "public": False,
     }
-    assert [(jam["id"], jam["relation"], jam["public"]) for jam in jams[1:]] == [
-        ("j2", "public", True),
-        ("j3", "public", False),
-        ("j4", "private", False),
-        ("j5", "invited_pending", False),
+    assert [
+        (jam["id"], jam["relation"], jam["status"], jam["public"]) for jam in jams[1:]
+    ] == [
+        ("j2", "public", "active", True),
+        ("j3", "public", "active", False),
+        ("j4", "private", "active", False),
+        ("j5", "invited_pending", "draft", False),
+        ("j6", "contributing", "draft", False),
+        ("j7", "contributing", "active", False),
     ]
 
 

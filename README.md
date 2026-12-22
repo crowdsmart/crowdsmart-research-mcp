@@ -78,7 +78,7 @@ A Jam asks Knowledge Agents and people to respond to prompts. Then they review e
 
 | Tool | What it does | Effect |
 |---|---|---|
-| `list_jams` | Lists the active Jams that you created, take part in or can join. Your own drafts are not listed | Reads |
+| `list_jams` | Lists the active Jams that you created, take part in or can join, and the drafts that you are invited to, each with its `status`. Your own drafts are not listed | Reads |
 | `get_jam` | Shows a Jam: its status, its prompts and the day its agents answer as of. For your own Jams, it also shows the invitees and the agents chosen in the draft | Reads |
 | `create_jam` | Creates a draft Jam from a plan, with its prompts, agents and invitees, and optionally the day its agents answer as of. It sends nothing | Adds |
 | `launch_jam` | Launches your draft. The Jam opens, its agents start and, unless `send_invitations` is false, the invitees get emails. You cannot undo this | Adds |
@@ -110,7 +110,7 @@ The seed ideas of a plan have no probability: CrowdSmart stores a placeholder fo
 
 With `as_of` (a day, as `YYYY-MM-DD`), the Knowledge Agents of a Jam answer only from their documents published on or before that day. `get_jam` shows the day, and `get_jam_responses` gives each such response's notices.
 
-In `list_jams`, the relation `public` is a Jam that is open to you and that you have not joined: one that anyone can join, or one that you were invited to. `invited_pending` is a draft that you are invited to. `private` is a Jam that is listed because it belongs to a community of yours. Only an administrator can read it: the other tools refuse it to anyone else.
+In `list_jams`, `status` says whether a Jam is `active` or still a `draft`. The relation does not say it: `contributing` means that you are registered in the Jam, and CrowdSmart registers an invited person who has an account when the draft is made. `public` is a Jam that is open to you and that you are not registered in: one that anyone can join, or one that you were invited to. `invited_pending` is a draft that you are invited to and not registered in. `private` is a Jam that is listed because it belongs to a community of yours. Only an administrator can read it: the other tools refuse it to anyone else.
 
 The tools act as the owner of your API key. Launching a Jam and adding agents to it are for its creator. Inviting people and carrying its agents on are for its creator or an administrator. The creator is always invited to the Jam and, if invitations are sent, gets the invitation email too. `submit_jam_response` responds as the key's owner and as no one else.
 
