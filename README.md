@@ -68,7 +68,7 @@ To ask as of a past day, give `as_of` as `YYYY-MM-DD`. The agent then reads only
 
 CrowdSmart reads each document of an agent for causal claims and builds a causal map from them. An arrow of the map is a claim that the documents make, with its quotes. It is not an established effect, and its strength is not a probability.
 
-`get_agent_history` reads the history of one agent, or your own if you leave out `agent_id`, one page at a time. Only you can read your own history. An agent's history is for its owner and for those who may change the agent. It holds the ratings and comments of reviews, and never names the reviewer. A question that you ask with `ask_knowledge_agent` is in the agent's history, not in yours. `not_included` says what CrowdSmart does not record there.
+`get_agent_history` reads the history of one agent, or your own if you leave out `agent_id`, one page at a time. Only you and CrowdSmart's administrators can read your own history. An agent's history is for its owner, for those who may change the agent and for the administrators. It holds the ratings and comments of reviews, and never names the reviewer. A question that you ask with `ask_knowledge_agent` is in the agent's history, not in yours. `not_included` says what CrowdSmart does not record there.
 
 ### Jams
 
@@ -296,7 +296,7 @@ Each time a KMA publishes (a build, a refit, a revision or a rollback), CrowdSma
 | `get_kma_build_record` | Returns a build, a refit or a revision of your KMA in full | Reads |
 | `get_kma_frozen_forecast` | Returns a frozen forecast of your KMA with the inputs it was made from, and checks that it replays | Reads |
 
-The history tools are for the KMA's owner, because the records hold people's answers and the text of sources. An archived KMA's history is read like any other's. Each tool returns the record whole, as CrowdSmart stores it, with its checksums. A record can be hundreds of kilobytes. Some MCP clients save a large result to a file instead of putting it in the conversation. For example, Claude Code does this above 50,000 characters, and the model then reads the file. If the owner withheld the text of a source in a source repair, the history shows its passages by ID and checksum only. Such a reply does not match its checksum, which is of the stored record.
+The history tools are for the KMA's owner and CrowdSmart's administrators, because the records hold people's answers and the text of sources. An archived KMA's history is read like any other's. Each tool returns the record whole, as CrowdSmart stores it, with its checksums. A record can be hundreds of kilobytes. Some MCP clients save a large result to a file instead of putting it in the conversation. For example, Claude Code does this above 50,000 characters, and the model then reads the file. If the owner withheld the text of a source in a source repair, the history shows its passages by ID and checksum only. Such a reply does not match its checksum, which is of the stored record.
 
 A KMA can freeze a case more than once, and `get_kma_history` lists every freeze. `get_kma_frozen_forecast` returns one of them: the latest while the case is open, and for a resolved case the freeze in force on the outcome's date. Its `frozen_at` says which.
 
