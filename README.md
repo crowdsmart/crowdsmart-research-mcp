@@ -152,7 +152,9 @@ In `get_kma_scoreboard`, a KMA's Brier score and log loss for a case are means o
 
 The mean of members that disagree always scores better than the members do on average, so that gain alone does not show skill. Compare a panel with the base rate and with its best member.
 
-CrowdSmart does no work for an archived KMA by itself. The KMA stays attached to its domain: its documents still count as evidence, and its frozen forecasts are still scored. Its owner can still read its documents, models, forecasts and history, and `get_kma_forecast` still works out its forecast for a case. CrowdSmart refuses new work on it (error 409), and the reads of its builds, needs and switches, until `restore_kma` restores it. `list_kmas` with `archived` finds it.
+Archiving a KMA ends its automatic forecasting: by itself, CrowdSmart then reads no new case evidence for it, freezes none of its forecasts and learns nothing from its cases. Work that is already under way goes on: see [Building KMAs](#building-kmas).
+
+An archived KMA stays attached to its domain: its documents still count as evidence, and its frozen forecasts are still scored. Its owner can still read its documents, models, forecasts and history, and `get_kma_forecast` still works out its forecast for a case. CrowdSmart refuses new work on it (error 409), and the reads of its builds, needs and switches, until `restore_kma` restores it. `list_kmas` with `archived` finds it.
 
 #### KMA documents
 
@@ -182,7 +184,7 @@ These tools are in the `kma_build` toolset. It turns on `kma_documents`. The too
 | `create_kma` | Creates a KMA and attaches it to a domain, in one request that is safe to retry | Adds |
 | `enable_kma` | Makes a Knowledge Agent that you own a KMA | Replaces |
 | `attach_kma_to_domain` | Attaches your KMA to a domain. You cannot undo this here | Adds |
-| `archive_kma` | Archives your KMA: it stops work, and nothing it holds is deleted | Replaces |
+| `archive_kma` | Archives your KMA: its automatic forecasting ends, but work already under way goes on. Nothing it holds is deleted | Replaces |
 | `restore_kma` | Restores your archived KMA | Replaces |
 | `check_kma_build_preflight` | Checks the reader, the worker, the domain and the sources before a build | Reads |
 | `start_kma_build` | Starts the build of one perspective model, from the reader's proposals or from the causal map | Adds |
@@ -198,7 +200,9 @@ These tools are in the `kma_build` toolset. It turns on `kma_documents`. The too
 
 A switch sets how a KMA forecasts or learns. `count_once` is on by default: a statement that several documents repeat counts once. A KMA made since 8 December 2026 with `create_kma` or a build request also starts with `counts`, `lessons` and `reliability` on. It then learns from each resolved case, and publishes a refit that passes its check without asking. The owner can turn a switch off only when the KMA has a published model. `enable_kma` does not turn these three on. Every other switch is off until the owner turns it on. `get_kma_switches` explains each switch.
 
-A build request stays open until every perspective is published. Until then, CrowdSmart applies its schedules and criteria again and again, over a later change that you make with another tool.
+A build request stays open until every perspective is published, or until you send it again with `check_only` true. While it is open, CrowdSmart applies its schedules and criteria again and again, over a later change that you make with another tool.
+
+Archiving a KMA does not end work that is already under way. Queued model calls are made, and a Jam or an open build goes on. An open build request can start another build. An automatic refit that passes its check is published while the KMA's `counts` switch is on. So before you archive a KMA, end what should not go on, in this order: send its open build request again with `check_only` true, stop its open builds with `decide_kma_build`, and turn `counts` off with `set_kma_switch`. CrowdSmart refuses the last two while the KMA is archived.
 
 #### Working cases
 

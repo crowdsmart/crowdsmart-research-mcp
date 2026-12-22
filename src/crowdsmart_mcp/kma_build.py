@@ -303,19 +303,37 @@ async def _set_archived(agent_id: str, step: str, reason: str) -> dict[str, Any]
 
 @kma_build.tool(annotations=CHANGES)
 async def archive_kma(agent_id: Id, reason: str = "") -> dict[str, Any]:
-    """Archive a KMA you own: it stops work, and restore_kma brings it back. Nothing it holds is deleted.
+    """Archive a KMA you own, to end its automatic forecasting. restore_kma brings it back, and nothing it holds is deleted.
 
-    An archived KMA leaves list_kmas, and CrowdSmart does no work for it by
-    itself. It stays attached to its domain: its documents still count as
+    An archived KMA leaves list_kmas. By itself, CrowdSmart then reads no new
+    case evidence for it, freezes none of its forecasts, learns nothing from a
+    case that resolves and sends none of its questions to people.
+
+    Work already under way goes on: queued model calls, a Jam, an open build,
+    refit or revision up to the owner's next decision, and an open build
+    request, which can also start a build. An automatic refit that passes its
+    check is published while the KMA's "counts" switch is on. So before you
+    archive the KMA, end what should not go on, in this order:
+    - A build request that is still open: send it again with
+      submit_kma_build_request, with the request and request_key that
+      get_kma_build_request shows, but check_only true. This ends it for its
+      whole panel. Left open, it starts a new build in place of one that you
+      stop.
+    - An open build: stop it with decide_kma_build.
+    - An automatic refit: turn "counts" off with set_kma_switch, and the refit
+      waits for the owner.
+    CrowdSmart refuses the last two while the KMA is archived (error 409).
+
+    The KMA stays attached to its domain: its documents still count as
     evidence for the domain's other KMAs, and its frozen forecasts are still
     scored. CrowdSmart refuses new work on it, such as a build or a freeze
     (error 409), and the reads of its builds, needs and switches, until it is
     restored. Its owner can still read its documents, models, forecasts and
     history, and the records of its domain's cases, cohort and lessons as the
-    owner of a KMA. get_kma_forecast still works out its forecast for a case.
-    While it is archived, the tools that change the domain's cases, cohort and
-    lessons refuse its owner, unless they own the domain or another of its
-    KMAs that is not archived.
+    owner of a KMA. get_kma_forecast still works out its forecast for a case,
+    and can queue readings for it. While it is archived, the tools that change
+    the domain's cases, cohort and lessons refuse its owner, unless they own
+    the domain or another of its KMAs that is not archived.
     Archive a KMA only when its owner decides it in the conversation. The
     reply's "archived" says who archived it, when and why.
 
@@ -331,9 +349,13 @@ async def archive_kma(agent_id: Id, reason: str = "") -> dict[str, Any]:
 async def restore_kma(agent_id: Id, reason: str = "") -> dict[str, Any]:
     """Restore an archived KMA you own: it is in list_kmas again, and it forecasts again.
 
-    The KMA takes up its work where it stopped, with its documents, models and
-    domain as they were. Restore a KMA only when its owner decides it in the
-    conversation. The reply's "archived" is then null.
+    The KMA has its documents, models and domain, with what the work under way
+    changed meanwhile (see archive_kma). CrowdSmart now reads the case
+    evidence that it left unread. It does not make up for a set freeze date
+    whose latest time has passed, and it starts no refit for a case that
+    resolved meanwhile: the next refit counts that case. Restore a KMA only
+    when its owner decides it in the conversation. The reply's "archived" is
+    then null.
 
     Args:
         agent_id: ID of an archived KMA you own, from list_kmas with archived

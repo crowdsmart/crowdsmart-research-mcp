@@ -93,10 +93,10 @@ async def get_kma_domain(domain_id: Id) -> dict[str, Any]:
     the domain's record of the record that replaced them.
 
     "kma_ids" lists every KMA attached to the domain. "active_kma_ids" are
-    those that forecast. "archived_kma_ids" are archived: such a KMA stays
-    attached, its documents still count as evidence and its frozen forecasts
-    are still scored, but it makes no new forecast until it is restored
-    (restore_kma, kma_build toolset).
+    those that are not archived. "archived_kma_ids" are archived: such a KMA
+    stays attached, its documents still count as evidence and its frozen
+    forecasts are still scored, but it has no automatic forecasting until it
+    is restored (restore_kma, kma_build toolset).
 
     Args:
         domain_id: Domain ID, from list_kma_domains.
@@ -141,11 +141,13 @@ async def list_kmas(archived: bool = False) -> dict[str, Any]:
     included. A KMA that its owner has offered to someone else has
     "transfer_offer".
 
-    An archived KMA is not in this list. CrowdSmart does no work for it by
-    itself, and refuses new work on it (error 409), and the reads of its
-    builds, needs and switches, until it is restored (restore_kma, kma_build
-    toolset). Its owner can still read its documents, models, forecasts and
-    history, and get_kma_forecast still works out its forecast for a case.
+    An archived KMA is not in this list. CrowdSmart reads no new case evidence
+    for it by itself and freezes none of its forecasts, but work that was
+    already under way goes on (see archive_kma, kma_build toolset). CrowdSmart
+    refuses new work on it (error 409), and the reads of its builds, needs and
+    switches, until it is restored (restore_kma, kma_build toolset). Its owner
+    can still read its documents, models, forecasts and history, and
+    get_kma_forecast still works out its forecast for a case.
 
     Args:
         archived: List your archived KMAs instead. "archived" says who
