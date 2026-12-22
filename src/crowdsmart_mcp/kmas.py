@@ -133,43 +133,32 @@ async def get_kma_domain(domain_id: Id) -> dict[str, Any]:
 
 @kmas.tool(annotations=READS)
 async def list_kmas(archived: bool = False) -> dict[str, Any]:
-    """List the KMAs you own, in the communities you belong to, with their domains.
+    """List the KMAs you own, in every community, with their domains.
 
     A KMA is also a Knowledge Agent: ask_knowledge_agent (knowledge_agents
     toolset) answers from its documents, and that toolset's document tools
     manage them. "documents" counts its documents, those still being processed
-    included. "learning_enabled" marks
-    a KMA on CrowdSmart's deprecated adaptive-learning module. A KMA that its
-    owner has offered to someone else has "transfer_offer".
+    included. A KMA that its owner has offered to someone else has
+    "transfer_offer".
 
-    A KMA is listed under its community, so a KMA of a community that you do
-    not belong to is not in this list, and a platform administrator, who
-    belongs to none, gets an empty list. list_kma_domains still shows such a
-    KMA's ID.
-
-    An archived KMA is not in this list. It makes no new forecast, and
-    CrowdSmart refuses new work on it (error 409), and the reads of its builds,
-    needs and switches, until it is restored (restore_kma, kma_build toolset).
-    Its documents, models, forecasts and history can still be read.
+    An archived KMA is not in this list. CrowdSmart does no work for it by
+    itself, and refuses new work on it (error 409), and the reads of its
+    builds, needs and switches, until it is restored (restore_kma, kma_build
+    toolset). Its owner can still read its documents, models, forecasts and
+    history, and get_kma_forecast still works out its forecast for a case.
 
     Args:
-        archived: List your archived KMAs instead, each with "archived": who
-            archived it, when and why.
+        archived: List your archived KMAs instead. "archived" says who
+            archived each one, when and why. A KMA has no "archived" when
+            CrowdSmart has no record of that.
     """
-    user = await api.me()
-    communities, domains = await asyncio.gather(
-        api.my_communities(user["user_id"]), api.call("GET", DOMAINS)
-    )
-    listing = {"archived": "true"} if archived else {}
-    lists = await asyncio.gather(
-        *(
-            api.call(
-                "GET",
-                "/api/knowledge-model-agents",
-                params={"community_id": community["id"], **listing},
-            )
-            for community in communities["communities"]
-        )
+    listed, domains = await asyncio.gather(
+        api.call(
+            "GET",
+            "/api/knowledge-model-agents",
+            params={"archived": "true"} if archived else {},
+        ),
+        api.call("GET", DOMAINS),
     )
     domain_of = {
         agent_id: domain["id"]
@@ -177,21 +166,19 @@ async def list_kmas(archived: bool = False) -> dict[str, Any]:
         for agent_id in domain["kmas"]
     }
     kmas: list[dict[str, Any]] = []
-    for community, listed in zip(communities["communities"], lists, strict=True):
-        for agent in listed["agents"]:
-            kma = {
-                "id": agent["id"],
-                "name": agent["name"],
-                "community_id": community["id"],
-                "domain_id": domain_of.get(agent["id"]),
-                "documents": agent["document_count"],
-                "created_at": agent.get("created_at"),
-                "learning_enabled": agent.get("learning_enabled", False),
-            }
-            for key in ("archived", "transfer_offer"):
-                if key in agent:
-                    kma[key] = agent[key]
-            kmas.append(kma)
+    for agent in listed["agents"]:
+        kma = {
+            "id": agent["id"],
+            "name": agent["name"],
+            "community_id": agent["community_id"],
+            "domain_id": domain_of.get(agent["id"]),
+            "documents": agent["document_count"],
+            "created_at": agent.get("created_at"),
+        }
+        for key in ("archived", "transfer_offer"):
+            if key in agent:
+                kma[key] = agent[key]
+        kmas.append(kma)
     return {"kmas": kmas}
 
 
@@ -224,14 +211,19 @@ async def get_kma_forecast(agent_id: Id, case_id: Id) -> dict[str, Any]:
     reading), "forecast" (after reading) and "evidence": each reading of an
     admitted passage, with the variable, the state likelihoods, the source
     document, the quote and the recorded "call" that made it ("read_by":
-    "person" marks the owner's own reading). "average" is the KMA's forecast:
-    the equal mean of its models. When the KMA's "pool" switch is on and the
-    pool has passed its check ("pool"."used" is true), "average" is the pool's
-    number instead, and "pool" gives its "confidence_bits". "admission" shows
-    which documents were admitted or set aside, and why. "readings_waiting"
-    counts passages not yet read: asking queues their readings on CrowdSmart's
-    worker, so ask again later. A forecast is scored only once it is frozen
-    (freeze_kma_forecast, kma_cases toolset).
+    "person" marks the owner's own reading). "support" counts the documents
+    and readings behind each variable, by the state that the readings favour.
+    It leaves out the readings that favour no state, and the variables that
+    have none.
+
+    "average" is the KMA's forecast: the equal mean of its models. When the
+    KMA's "pool" switch is on and the pool has passed its check
+    ("pool"."used" is true), "average" is the pool's number instead, and
+    "pool" gives its "confidence_bits". "admission" shows which documents were
+    admitted or set aside, and why. "readings_waiting" counts passages not yet
+    read: asking queues their readings on CrowdSmart's worker, so ask again
+    later. A forecast is scored only once it is frozen (freeze_kma_forecast,
+    kma_cases toolset).
 
     Show "read_coverage" with the forecast: of the reading calls, how many
     stated a state and entered ("accepted"), stated none ("not_stated"), found
@@ -241,6 +233,14 @@ async def get_kma_forecast(agent_id: Id, case_id: Id) -> dict[str, Any]:
     nearer its base rate. "assumptions" lists the forecasting settings that
     CrowdSmart marks as not yet settled, each with its file, version, status
     and note: the forecast rests on them, so say so with it.
+
+    "definition_warnings" is the reader's own check of how the variables are
+    defined. "variables" names those with a state that two readers of one
+    sentence could disagree on, because it is a matter of degree ("degree") or
+    of someone's opinion ("opinion"), and says "why". It is only a warning: it
+    changes no forecast, it misses some definitions and it can mark a sound
+    one. "reader" false means that nothing was asked, and "waiting" and
+    "failed" count the definitions for which the answer is not known.
 
     "definition_version" is the published version that made the forecast.
     "counted_once" (with the "count_once" switch, on by default) lists the
@@ -284,6 +284,7 @@ async def get_kma_forecast(agent_id: Id, case_id: Id) -> dict[str, Any]:
         "failed_calls": belief["failed_calls"],
         "reading_corrections": belief.get("reading_corrections"),
         "withdrawn_sources": belief.get("withdrawn_sources"),
+        "definition_warnings": belief.get("definition_warnings"),
         "assumptions": belief.get("assumptions") or [],
     }
     # Present only when the KMA's switch for each is on.

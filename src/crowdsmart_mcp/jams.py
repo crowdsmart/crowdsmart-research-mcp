@@ -5,8 +5,8 @@ These tools run a Jam the way the current app does: the Jam Builder's plan creat
 draft, and launch opens it. Knowledge Agents then take part in the background: they
 answer the prompts in order, each prompt after every review of the one before. People
 take part in the app, or the key's owner with submit_jam_response. These tools act as
-the owner of the API key, and only a Jam's creator can launch it, invite people, add
-agents or carry its agents on when they stop.
+the owner of the API key. Launching a Jam and adding agents to it are for its creator;
+inviting people and carrying its agents on are for its creator or an administrator.
 """
 
 import asyncio
@@ -22,22 +22,20 @@ from crowdsmart_mcp.app import jams
 
 @jams.tool(annotations=READS)
 async def list_jams(community_id: str | None = None) -> dict[str, Any]:
-    """List the active Jams you can see: those you created, those you take part in, and those you can join.
+    """List the active Jams you can see, and the draft Jams that you are invited to.
 
-    "relation" is "created", "contributing", "public" or "invited_pending".
-    "public" covers every other listed Jam: one that anyone can join ("public"
-    is true), one that you were invited to, and one of a community of yours.
-    The other Jam tools refuse a Jam of your community whose "public" is false
-    unless you were invited to it (error 403). Your own drafts are not listed
-    until you launch them.
+    "relation" is "created" (you made it), "contributing" (you have joined
+    it), "public" (open to you, and you have not joined it), "invited_pending"
+    (a draft that you are invited to) or "private". A "public" Jam is open to
+    anyone when its own "public" is true, and otherwise to you by invitation.
+    A "private" Jam is listed because it belongs to a community of yours. Only
+    an administrator can read it: the other Jam tools refuse it to anyone else
+    (error 403). Your own drafts are not listed until you launch them.
 
     Args:
         community_id: Only the Jams of this community, from list_my_communities.
     """
-    user = await api.me()
-    params = {"user_id": user["user_id"]}
-    if community_id is not None:
-        params["community_id"] = community_id
+    params = {} if community_id is None else {"community_id": community_id}
     result = await api.call("GET", "/api/collaborations/active", params=params)
     return {"jams": [_jam_summary(jam) for jam in result["collaborations"]]}
 
@@ -134,11 +132,13 @@ async def create_jam(
     Participants respond to each prompt in order, then review each other's
     responses. A "prediction" prompt (the default) asks for a probability and
     reasoning. A "reasoning", "qualitative" or "evaluation" prompt asks for
-    reasoning only. Seed reasons are example ideas that participants review
-    from the start. The result has the draft's green_room_url, where you can
-    review and edit it in the app. If the result has "warnings", show them: a
-    warning can mean that part of the plan, for example its prompts, was not
-    stored.
+    reasoning only ("evaluation" is stored as "qualitative"). Seed reasons are
+    example ideas that participants review from the start. The result has the
+    draft's green_room_url, where you can review and edit it in the app. If
+    the prompts cannot be stored, the call fails and leaves no draft. If the
+    result has "warnings", show them: a warning can concern the participants,
+    the materials, the Jam's own question, or seed reasons that no reviewer
+    will be offered.
 
     A Jam can have Knowledge Agents only: give agent_ids and no invite_emails.
     Knowledge Agents answer every prompt in order: each prompt starts when
@@ -206,17 +206,18 @@ async def _jam_you_created(jam_id: str, action: str) -> dict[str, Any]:
 async def launch_jam(jam_id: Id, send_invitations: bool = True) -> dict[str, Any]:
     """Launch a draft Jam you created. This cannot be undone.
 
-    The Jam becomes active, and each invitee gets an invitation email. You, the
-    creator, are always invited too, and also get the email. Its Knowledge
-    Agents start in the background: every agent responds to the first prompt,
-    then reviews the other responses, and they go on to the next prompt when
-    every review is in. An agent whose documents do not cover a prompt
-    abstains, unless it allows general-knowledge backfill. A KMA in a Jam that
-    was started on a case of its domain answers the case's question from its
-    model, not from its documents. Follow the agents with get_jam_results.
-    Check the draft with get_jam first. Launch a Jam only when the user asks
-    for it in the conversation. When Jams share agents, launch one and wait for
-    its agents before you launch the next.
+    The Jam becomes active. Unless send_invitations is false, each invitee
+    gets an invitation email, and so do you: the creator is always invited
+    too. The Jam's Knowledge Agents start in the background: every agent
+    responds to the first prompt, then reviews the other responses, and they
+    go on to the next prompt when every review is in. An agent whose documents
+    do not cover a prompt abstains, unless it allows general-knowledge
+    backfill. A KMA in a Jam that was started on a case of its domain answers
+    the case's question from its model, not from its documents. Follow the
+    agents with get_jam_agents_waiting. Check the draft with get_jam first.
+    Launch a Jam only when the user asks for it in the conversation. When Jams
+    share agents, launch one and wait for its agents before you launch the
+    next.
 
     Args:
         jam_id: ID of a draft Jam you created.
@@ -243,7 +244,7 @@ async def add_agents_to_jam(jam_id: Id, agent_ids: list[str]) -> dict[str, Any]:
 
     The agents start in the background, as at a launch: every agent responds to
     the first prompt, then reviews the other responses, and they go on through
-    the prompts in order. Follow them with get_jam_results.
+    the prompts in order. Follow them with get_jam_agents_waiting.
 
     Args:
         jam_id: ID of an active Jam you created.
@@ -255,18 +256,42 @@ async def add_agents_to_jam(jam_id: Id, agent_ids: list[str]) -> dict[str, Any]:
 
 
 @jams.tool(annotations=READS)
+async def get_jam_agents_waiting(jam_id: Id) -> dict[str, Any]:
+    """Show what a Jam's agents have still to do: the step they stand at, and the agents that the Jam waits for.
+
+    "step" is "answer" or "review", and "agents" lists the agents that have
+    not yet answered or reviewed the current prompt. "last_activity" is when
+    they were last heard of. "working" true means that CrowdSmart's service is
+    at work on the Jam now. False does not mean that the agents have stopped:
+    look at "last_activity" too. "may_carry_on" says only that you are the
+    Jam's creator or an administrator, who can use carry_on_jam_agents.
+    CrowdSmart refuses to carry on while "working" is true. Only those two see
+    "why", the recorded reason that the Jam waits for an agent.
+
+    An empty reply ("step" is null) does not prove that the agents are done.
+    It is the same just after a launch, and when the work stopped with nobody
+    outstanding. Its "working" and "may_carry_on" are always false, for the
+    Jam's creator too: do not go by them. Compare it with get_jam_results:
+    when prompts are still without responses or reviews, the creator or an
+    administrator may still take the agents on with carry_on_jam_agents.
+
+    Args:
+        jam_id: Jam ID.
+    """
+    return await api.call("GET", f"/api/jams/{jam_id}/agents-waiting")
+
+
+@jams.tool(annotations=READS)
 async def get_jam_results(jam_id: Id) -> dict[str, Any]:
     """Show a Jam's results: participation, mean probabilities and top ideas.
 
     "funnel" counts what has happened so far, not whether the Jam is done: the
     participants (people and agents), the participants who responded, the
     responses, the reviewers and the reviews. An agent that fails or abstains
-    adds nothing. To follow your agents, compare the author_id of each response
-    in get_jam_responses with the agent IDs you gave. If the counts stand
-    still before every prompt is answered and reviewed, the agents may have
-    stopped: a review that failed twice holds every agent of the Jam at that
-    step, and a restart of CrowdSmart's service ends their work where it was.
-    carry_on_jam_agents takes them on from there.
+    adds nothing. get_jam_agents_waiting names the agents that the Jam waits
+    for. If it names nobody and these counts stand still before every prompt
+    is answered and reviewed, the agents may have stopped:
+    carry_on_jam_agents may take them on.
     "prompts" gives each prompt's number of responses and, for a prediction
     prompt, the mean probability. "top_ideas" are the five most relevant
     responses.
@@ -329,9 +354,38 @@ async def get_jam_responses(
     return {"responses": [_response(p) for p in result["propositions"]]}
 
 
+@jams.tool(annotations=READS)
+async def get_jam_fault_line(jam_id: Id) -> dict[str, Any]:
+    """Show a Jam's fault line: the two sides that its reviews divide its participants into.
+
+    In a Jam's review step a participant ranks the reasons of others. Here
+    each ranking counts as one citation of the reason's author; it is not a
+    citation of a document. The fault line is where these citations split the
+    participants most clearly. Each of the two "sides" has its "members", those
+    farthest from the line first, and its "reasons", the most cited first,
+    with how often each was cited from its own side and from the other.
+    "on_the_line" lists the participants on neither side. Seed reasons, and
+    citations of one's own reasons, are left out. The reply has no
+    probability.
+
+    "sides" is often null. "why_not" is then an ordinary answer, not a
+    failure: fewer than three participants, nobody cited another's reason, no
+    single split, or separate groups. Only separate groups are listed in
+    "pieces".
+
+    Tell the user what this is: a description of how the citations split. It
+    is not tested as a measure of the disagreement that matters, and it does
+    not say who is right.
+
+    Args:
+        jam_id: Jam ID.
+    """
+    return await api.call("GET", f"/api/jams/{jam_id}/fault-line")
+
+
 @jams.tool(annotations=ADDS)
 async def carry_on_jam_agents(jam_id: Id) -> dict[str, Any]:
-    """Take a Jam's agents on from where they stopped. For the Jam's creator.
+    """Take a Jam's agents on from where they stopped. For the Jam's creator or an administrator.
 
     The agents' work on a Jam can stop before it is finished. A review that
     failed twice holds every agent at that review step, since the next prompt
@@ -342,23 +396,28 @@ async def carry_on_jam_agents(jam_id: Id) -> dict[str, Any]:
     reviews not made on the prompt the agents stand at, then the prompts after
     it. That makes model calls. No agent is asked twice.
 
+    Look at get_jam_agents_waiting first: it names the agents that the Jam
+    waits for, and says whether CrowdSmart is at work on it now. When it names
+    nobody although get_jam_results shows prompts without responses or
+    reviews, this may still take the agents on.
+
     The reply's "step" is "answer" or "review", and "waiting" lists the agents
     that it waits for, each with the reason where one is recorded ("why" or
     "error"). An agent whose reason says that readings are still waiting for
     the worker has not failed: carry the Jam on again a little later. Follow
-    the agents with get_jam_results. CrowdSmart refuses a Jam in which no
-    agent took part (error 404), a Jam whose agents have nothing left to do,
-    and a Jam whose agents are working now (both error 409).
+    the agents with get_jam_agents_waiting. CrowdSmart refuses a Jam in which
+    no agent took part (error 404), a Jam whose agents have nothing left to
+    do, and a Jam whose agents are working now (both error 409).
 
     Args:
-        jam_id: ID of a Jam you created whose agents have stopped.
+        jam_id: ID of a Jam whose agents have stopped.
     """
     return await api.call("POST", f"/api/jams/{jam_id}/carry-on-agents")
 
 
 @jams.tool(annotations=ADDS)
 async def invite_to_jam(jam_id: Id, emails: list[str]) -> dict[str, Any]:
-    """Invite people to a Jam you created, by email, after it was made.
+    """Invite people to a Jam, by email, after it was made. For the Jam's creator or an administrator.
 
     For a draft, the people join its invitees and get their email at launch.
     For a launched Jam, CrowdSmart enrols them and emails them at once, and it
@@ -367,7 +426,7 @@ async def invite_to_jam(jam_id: Id, emails: list[str]) -> dict[str, Any]:
     Jam (error 409).
 
     Args:
-        jam_id: ID of a Jam you created.
+        jam_id: Jam ID.
         emails: The email addresses of the people to invite.
     """
     return await api.call("POST", f"/api/jams/{jam_id}/invite", json={"emails": emails})

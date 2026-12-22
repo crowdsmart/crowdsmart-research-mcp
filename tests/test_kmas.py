@@ -164,27 +164,31 @@ async def test_get_kma_domain_gives_the_position_a_correction_replaces(api: Fake
     assert still_open["resolution_history"] == []
 
 
-def kmas_by_community(request: httpx2.Request) -> httpx2.Response:
-    """The KMAs of community c1, archived or not as the request asks; c2 has none."""
-    if request.url.params["community_id"] != "c1":
-        return ok({"agents": []})
+def kmas_listed(request: httpx2.Request) -> httpx2.Response:
+    """The caller's KMAs of every community, archived or not as the request asks."""
     if request.url.params.get("archived") == "true":
         held = {"action": "archive", "by": USER_ID, "at": "2026-11-21T10:00:00"}
-        return ok({"agents": [kma_summary("a9", document_count=0, archived=held)]})
+        agents = [
+            kma_summary("a9", document_count=0, archived=held),
+            # Deactivated in the app's agent list: no record of who, when or why.
+            kma_summary("a8"),
+        ]
+        return ok({"agents": agents})
     offer = {"from": USER_ID, "to": "u2", "by": USER_ID}
-    return ok({"agents": [kma_summary(document_count=3, transfer_offer=offer)]})
-
-
-async def test_list_kmas_reads_every_community_and_finds_each_domain(api: FakeApi):
-    routes, requests = api
-    routes["GET", "/api/communities/mine"] = ok(
+    return ok(
         {
-            "default_community_id": "c1",
-            "communities": [{"id": "c1", "name": "One"}, {"id": "c2", "name": "Two"}],
+            "agents": [
+                kma_summary(document_count=3, transfer_offer=offer),
+                kma_summary("a2", community_id="c2"),
+            ]
         }
     )
+
+
+async def test_list_kmas_finds_each_community_and_domain(api: FakeApi):
+    routes, requests = api
     routes["GET", DOMAINS] = ok({"domains": [domain_summary("rates", USER_ID, ["a1"])]})
-    routes["GET", KMAS] = kmas_by_community
+    routes["GET", KMAS] = kmas_listed
 
     result = await call_tool("list_kmas")
 
@@ -197,32 +201,38 @@ async def test_list_kmas_reads_every_community_and_finds_each_domain(api: FakeAp
                 "domain_id": "rates",
                 "documents": 3,
                 "created_at": "2026-11-09T00:00:00",
-                "learning_enabled": False,
                 "transfer_offer": {"from": USER_ID, "to": "u2", "by": USER_ID},
-            }
+            },
+            {
+                "id": "a2",
+                "name": "Rates KMA",
+                "community_id": "c2",
+                "domain_id": None,
+                "documents": 1,
+                "created_at": "2026-11-09T00:00:00",
+            },
         ]
     }
-    listed = [r for r in requests if r.url.path == KMAS]
-    assert sorted(r.url.params["community_id"] for r in listed) == ["c1", "c2"]
-    assert not any("archived" in r.url.params for r in listed)
+    # One list for every community, and nothing asked about the account.
+    assert sorted(r.url.path for r in requests) == sorted([KMAS, DOMAINS])
+    (listed,) = [r for r in requests if r.url.path == KMAS]
+    assert dict(listed.url.params) == {}
 
 
 async def test_list_kmas_lists_the_archived_kmas_instead(api: FakeApi):
     routes, requests = api
-    routes["GET", "/api/communities/mine"] = ok(
-        {"default_community_id": "c1", "communities": [{"id": "c1", "name": "One"}]}
-    )
     routes["GET", DOMAINS] = ok({"domains": [domain_summary("rates", USER_ID, ["a9"])]})
-    routes["GET", KMAS] = kmas_by_community
+    routes["GET", KMAS] = kmas_listed
 
     result = await call_tool("list_kmas", archived=True)
 
     assert result.structured_content is not None
-    (kma,) = result.structured_content["kmas"]
+    kma, deactivated = result.structured_content["kmas"]
     assert (kma["id"], kma["domain_id"]) == ("a9", "rates")
     assert kma["archived"]["action"] == "archive"
+    assert "archived" not in deactivated
     (listed,) = [r for r in requests if r.url.path == KMAS]
-    assert listed.url.params["archived"] == "true"
+    assert dict(listed.url.params) == {"archived": "true"}
 
 
 async def test_get_kma_forecast_before_a_model_is_published(api: FakeApi):
@@ -253,11 +263,24 @@ COUNTED_ONCE: dict[str, object] = {
 }
 
 
+# kma_v2_definition_warning.warnings: one definition of three is marked.
+DEFINITION_WARNINGS: dict[str, object] = {
+    "reader": True,
+    "variables": {
+        "tone": {"states": {"hawkish": "opinion"}, "why": "No line is drawn."}
+    },
+    "checked": 2,
+    "waiting": 1,
+    "failed": 0,
+}
+
+
 def belief(**fields: object) -> dict[str, object]:
     """A case's forecast as GET .../v2/cases/{case_id}/belief returns it.
 
     This is kma_v2_build.belief_with for a KMA with the default switches
-    (count_once on), with the assumptions that the route adds.
+    (count_once on), with what the route adds: each perspective's support, the
+    definition warnings and the assumptions.
     """
     reading = {
         "variable": "inflation",
@@ -274,7 +297,13 @@ def belief(**fields: object) -> dict[str, object]:
         "case": {"case_id": "c1"},
         "base_rate": {"source": "elicited"},
         "admission": [],
-        "perspectives": [{"perspective": "p_main", "evidence": [reading]}],
+        "perspectives": [
+            {
+                "perspective": "p_main",
+                "evidence": [reading],
+                "support": {"inflation": {"documents": 1, "readings": {"rising": 1}}},
+            }
+        ],
         "average": {"hike": 0.6, "hold": 0.4},
         "facts": [],
         "readings_waiting": 0,
@@ -285,6 +314,7 @@ def belief(**fields: object) -> dict[str, object]:
         "duplicate_passages": {"d2#0": "d1#0"},
         "complete": False,
         "counted_once": COUNTED_ONCE,
+        "definition_warnings": DEFINITION_WARNINGS,
         "assumptions": [ASSUMPTION],
         **fields,
     }
@@ -303,6 +333,10 @@ async def test_get_kma_forecast_keeps_what_the_forecast_rests_on(api: FakeApi):
     assert content["definition_version"] == 2
     assert content["counted_once"] == COUNTED_ONCE
     assert content["duplicate_passages"] == {"d2#0": "d1#0"}
+    assert content["definition_warnings"] == DEFINITION_WARNINGS
+    assert content["perspectives"][0]["support"] == {
+        "inflation": {"documents": 1, "readings": {"rising": 1}}
+    }
     # The pool and the reliability weights appear only with their switches.
     assert "pool" not in content
     assert "reliability" not in content

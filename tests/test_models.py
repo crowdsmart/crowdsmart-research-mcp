@@ -168,7 +168,6 @@ async def test_run_model_returns_a_replayed_receipt_unchanged(api: FakeApi):
         (400, "This request key was already used for a different run"),
         (400, "Inference is allowed only on released BBM versions"),
         (404, "BBM version not found"),
-        (409, "This model belongs to a Knowledge Agent's adaptive learning"),
     ],
 )
 async def test_run_model_errors_reach_the_client(
@@ -202,21 +201,6 @@ async def test_get_model_version_names_a_version_by_its_model_and_number(
 
     assert [r.url.path for r in requests] == ["/api/bbm/models/m1/versions/3"]
     assert result.structured_content == VERSION
-
-
-async def test_get_model_version_reports_a_learned_model(api: FakeApi):
-    routes, _ = api
-    detail = (
-        "This model belongs to a Knowledge Agent's adaptive learning and is not "
-        + "served here; use that agent's learning routes"
-    )
-    routes["GET", "/api/bbm/versions/v1"] = httpx2.Response(
-        409, json={"detail": detail}
-    )
-
-    result = await call_tool("get_model_version", version_id="v1")
-
-    assert error_text(result).endswith(f"CrowdSmart API error 409: {detail}")
 
 
 async def test_get_model_run_returns_the_receipt_unchanged(api: FakeApi):

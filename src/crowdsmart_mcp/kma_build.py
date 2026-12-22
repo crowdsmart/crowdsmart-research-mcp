@@ -183,12 +183,19 @@ async def create_kma(
     3. Tag each one with tag_kma_document.
     4. Start the build with start_kma_build.
 
+    A new KMA learns from outcomes from the start: its "counts", "lessons" and
+    "reliability" switches are on. Once it has a model, it refits its tables
+    from the domain's resolved cases and publishes a refit that passes its
+    check, without asking. Tell the user: the owner can turn a switch off
+    (set_kma_switch) only when the KMA has a published model.
+
     The reply gives the "request_key" of this creation, and so does the error
     when the call fails. If you call again for the same KMA, for example after
     a timeout or once the cause of a refusal is put right, give that key:
     CrowdSmart then finishes a creation that it began, and makes no second
-    agent. A call without the key can make another agent. To make a whole panel of KMAs with their sources
-    and cases at once, use submit_kma_build_request.
+    agent. A call without the key can make another agent. To make a whole
+    panel of KMAs with their sources and cases at once, use
+    submit_kma_build_request.
 
     Args:
         name: The KMA's name; by convention it ends in "KMA".
@@ -199,7 +206,9 @@ async def create_kma(
             list_my_communities: one that you belong to. Default: your default
             community.
         request_key: The "request_key" of an earlier call of this creation, to
-            finish it. Omit it for a new KMA.
+            finish it. Omit it for a new KMA. For a KMA made before 8 December
+            2026, giving its key also turns on each of the three learning
+            switches that was never set.
     """
     user = await api.me()
     community = community_id or await api.default_community(user["user_id"])
@@ -245,8 +254,10 @@ async def enable_kma(agent_id: Id, community_id: str | None = None) -> dict[str,
     """Make a Knowledge Agent you own a KMA. Its documents stay as they are.
 
     Use it for an existing Knowledge Agent: create_kma makes a new KMA in one
-    step. Then attach it to a domain with attach_kma_to_domain. Calling it on a
-    KMA changes nothing but its community, when community_id is given.
+    step. Then attach it to a domain with attach_kma_to_domain. Unlike
+    create_kma, it does not turn on the switches with which a KMA learns from
+    outcomes (get_kma_switches). Calling it on a KMA changes nothing but its
+    community, when community_id is given.
 
     Args:
         agent_id: ID of a Knowledge Agent you own.
@@ -294,15 +305,17 @@ async def _set_archived(agent_id: str, step: str, reason: str) -> dict[str, Any]
 async def archive_kma(agent_id: Id, reason: str = "") -> dict[str, Any]:
     """Archive a KMA you own: it stops work, and restore_kma brings it back. Nothing it holds is deleted.
 
-    An archived KMA leaves list_kmas and makes no new forecast, freeze or
-    build. It stays attached to its domain: its documents still count as
+    An archived KMA leaves list_kmas, and CrowdSmart does no work for it by
+    itself. It stays attached to its domain: its documents still count as
     evidence for the domain's other KMAs, and its frozen forecasts are still
-    scored. CrowdSmart refuses new work on it (error 409), and the reads of
-    its builds, needs and switches, until it is restored. Its documents,
-    models, forecasts and history can still be read. While it is archived, its
-    owner does not count as the owner of one of the domain's KMAs: the tools
-    for the domain's cases, cohort and lessons then refuse an owner who owns
-    neither the domain nor another of its KMAs (error 403).
+    scored. CrowdSmart refuses new work on it, such as a build or a freeze
+    (error 409), and the reads of its builds, needs and switches, until it is
+    restored. Its owner can still read its documents, models, forecasts and
+    history, and the records of its domain's cases, cohort and lessons as the
+    owner of a KMA. get_kma_forecast still works out its forecast for a case.
+    While it is archived, the tools that change the domain's cases, cohort and
+    lessons refuse its owner, unless they own the domain or another of its
+    KMAs that is not archived.
     Archive a KMA only when its owner decides it in the conversation. The
     reply's "archived" says who archived it, when and why.
 
@@ -430,7 +443,10 @@ async def get_kma_builds(agent_id: Id) -> dict[str, Any]:
     build is on:
     - "accept_variables": choose four to six of stages.S1.proposals, rewording
       each definition to refer to one case before the decision.
-    - "accept_definitions": accept stages.S2.definitions.
+    - "accept_definitions": accept stages.S2.definitions. Show the build's
+      "definition_warnings" with them: the reader's own check of their
+      wording, as get_kma_forecast describes it. It is only a warning, and the
+      build does not wait for it.
     - "accept_structure": check stages.S3 (parents, polarity and link votes).
     - "publish": publish the perspective (stages.S4 shows the elicited answers
       and incoherent rows).
@@ -523,8 +539,8 @@ async def decide_kma_build(
       build's "tables_from" is "arrows", favours is required: for each parent
       of the outcome, the outcome state that the parent's first state favours.
       To reject the structure, stop or revise the build.
-    - "publish": the perspective joins the KMA's published model. The readings
-      of a case are queued when its forecast is next asked for.
+    - "publish": the perspective joins the KMA's published model. CrowdSmart
+      then queues the readings of the KMA's open cases, in the background.
     - "stop": end the build. This cannot be undone.
     - "revise": start a new build at the variables, with this build's
       perspective, brief, choices and wording carried over, and stop this one
@@ -592,8 +608,6 @@ async def get_kma_map_changes(agent_id: Id, build_id: Id) -> dict[str, Any]:
 
 
 BUILD_REQUESTS = "/api/kma/v2/build-requests"
-# Where the tables of a build from the causal map come from.
-TABLES = ("arrows", "elicitation")
 
 
 @kma_build.tool(annotations=CHANGES)
@@ -602,80 +616,79 @@ async def submit_kma_build_request(
 ) -> dict[str, Any]:
     """Ask CrowdSmart to make a panel of KMAs from one build request: the domain, a KMA for each perspective with its sources, and the cases.
 
-    CrowdSmart's worker carries the request out in stages. It reads and checks
-    each document, and sets aside one that is undated, dated after its cutoff,
-    too short, a duplicate, unreadable or about a market price. It makes the
-    domain and one KMA for each perspective, stores the accepted documents as
-    reviewed and tagged domain sources, starts each build, and makes the
-    build's first three decisions by its screening rule. Publishing each
-    perspective stays the owner's decision (decide_kma_build). The reply gives
-    the "request_id" and "request_key" at once: follow the request with
-    get_kma_build_request.
+    CrowdSmart's worker reads and checks each document, and sets aside one
+    that is undated, dated after its cutoff, too short, a duplicate,
+    unreadable or about a market price. It makes the domain and one KMA for
+    each perspective, stores the accepted documents as reviewed and tagged
+    domain sources, starts each build, and makes the build's first three
+    decisions by its screening rule. Publishing each perspective stays the
+    owner's decision (decide_kma_build). The reply gives the "request_id" and
+    "request_key" at once: follow the request with get_kma_build_request.
 
     Send a request first with check_only true: CrowdSmart reads and reports
     everything, and stores nothing. Show the user the report, with the
-    documents set aside. Send the request again with the same request_key and
-    check_only false only when the user decides it in the conversation: it
-    then makes the domain and the KMAs, which cannot be deleted here, and
-    queues model calls up to the limit. Once a request has been sent with
-    check_only false, its workspace, domain, perspectives and cases are fixed:
-    it can be sent again under its key to change its limit, its sources_rule
-    or check_only, and a new panel is a new request.
+    documents set aside. While a request has only been a check, any field can
+    change when it is sent again under its request_key. A corrected "title" or
+    "published" of a document already read may not be used: send that request
+    under a new key.
+
+    Send it again with the same request_key and check_only false only when the
+    user decides it in the conversation: it then makes the domain and the
+    KMAs, which cannot be deleted here, and queues model calls up to the
+    limit. From then on its workspace, domain, perspectives and cases are
+    fixed, and a new panel is a new request. Other fields, for example the
+    limit, can still change, but a domain, a stored document and a started
+    build stay as they are. The new KMAs learn from outcomes from the start
+    (see create_kma).
 
     A request on an existing domain ("domain_id") can replace what the domain
     has. "criteria" replaces the domain's criteria. A "schedule" for a case
-    that the domain already has replaces that case's schedule, and empties the
-    list of documents that CrowdSmart's worker collects as its evidence. Leave
-    both out unless the user decides to replace them.
+    already there keeps its evidence links, but replaces its max_chars and its
+    freeze date (none given removes the date). Until every perspective is
+    published, CrowdSmart applies both again and again, over a later change
+    made elsewhere. Leave both out unless the user decides to replace them.
 
     The request's fields (CrowdSmart refuses a field that it does not know):
     - "workspace": the community that the KMAs belong to, from
       list_my_communities. You must belong to it.
     - "domain": a new domain, with name, description, outcome (key,
       definition, states, target), profile_fields and subject_field, as for
-      create_kma_domain. Or "domain_id": a domain you own. Give one of the two.
+      create_kma_domain. Or "domain_id", a domain you own: one of the two.
     - "base_rate": optional, with a new domain only.
     - "sources_rule": "text", the rule under which a document is accepted for
       the owner, recorded with each document, and "min_chars", the smallest
       document kept.
-    - "perspectives": at least one, each with "name" (the KMA's name),
+    - "perspectives": one or more, each with "name" (the KMA's name),
       "build_name" (the perspective's key in the model: lower-case letters,
       digits and underscores), "perspective" (one sentence: what it reads
       for) and "sources". "brief" is optional, at most 600 characters:
-      without one, CrowdSmart drafts a brief, and the perspective waits for
+      without one, CrowdSmart drafts it, and the perspective waits for
       accept_kma_build_brief.
     - "cases": optional, each with case_id, title, question,
       resolution_criterion and as_of (YYYY-MM-DD), and optionally profile
       (with the case's subject), practice, evidence and schedule (max_chars,
       and freeze_at with freeze_by for a set freeze date).
-    - A document in "sources" or "evidence" is a link ({"url", "title"}) or a
-      document of a Knowledge Agent that you own ({"agent_id",
-      "document_id"}).
-      "published" (YYYY-MM-DD) is optional: it takes the place of the date
-      that CrowdSmart reads in the document.
+    - A document in "sources" or "evidence" is a link ({"url", "title"}) or
+      one of a Knowledge Agent that you own ({"agent_id", "document_id"}).
+      "published" (YYYY-MM-DD) is optional: it replaces the date that
+      CrowdSmart reads in the document.
     - "limit": the most model calls that the request may queue. Required.
     - "check_only": true or false. This tool requires it.
     - Optional: "generation_mode" ("foundation_assisted" or "strict_corpus"),
-      "build_source" ("reader" or "map") with "tables", and "criteria" (the
-      domain's criteria, as for set_kma_domain_criteria).
+      "build_source" ("reader", or "map" with "tables": "arrows" or
+      "elicitation"), and "criteria" (as for set_kma_domain_criteria).
 
     Args:
         request: The request, with the fields above.
         request_key: The "request_key" of an earlier send of this request, to
             send it again: letters, digits and _ . : - (at most 80). Omit it
-            for a new request, and CrowdSmart makes one.
+            for a new request: CrowdSmart makes one.
     """
     if not isinstance(request.get("check_only"), bool):
         raise ToolError(
             'Say whether this request is a check: give "check_only" in the request, '
             + "true to read and report without storing anything, or false to make the "
             + "panel, as the user decides."
-        )
-    # CrowdSmart finds this only when it starts the builds, after the KMAs are made.
-    if request.get("build_source") == "map" and request.get("tables") not in TABLES:
-        raise ToolError(
-            'A request with "build_source": "map" names its tables: give "tables" as '
-            + '"arrows" or "elicitation".'
         )
     body: dict[str, Any] = {"request": request}
     if request_key is not None:
@@ -701,11 +714,18 @@ async def get_kma_build_request(request_id: Id) -> dict[str, Any]:
     "status"."stage" says where the request is: "waiting for the worker",
     "checking (check only)", "checked: nothing stored (check only)", "waiting:
     documents checked so far", "building", "waiting for the owner" or
-    "published: every perspective". "status" also has:
+    "published: every perspective". "sent again: waiting for the worker" means
+    that the rest of "status" is still the report on the earlier send, whose
+    stage is "earlier_stage". "stopped: " with a reason means that a pass
+    failed: the request stays open, and CrowdSmart tries it again. "status"
+    also has:
     - "documents": each document with its role, its publication date and
-      where the date was read ("date_from"), the later dates that its text
-      gives ("later_dates"), and either "accepted" (the rule's text) or
-      "set_aside" (the reasons).
+      where the date was read ("date_from"), and the later dates that its text
+      gives ("later_dates"). It is "accepted" (the rule's text), "set_aside"
+      (the reasons) or still "waiting" (for what). "stored" true means that its
+      KMA holds it. A stored document that could not be read this time has
+      "not_read" with the reason, and is not set aside. "next_try" says from
+      when CrowdSmart asks again for a document that it could not read.
     - "perspectives": by name, each one's KMA ("agent_id"), its "brief" (a
       "draft" waits for accept_kma_build_brief) and its "build": its ID,
       stage, what it awaits and the screening rule's decisions. Carry a build
@@ -763,13 +783,16 @@ Switch = Literal[
 async def get_kma_switches(agent_id: Id) -> dict[str, Any]:
     """Show a KMA's switches, and every change with who made it and why.
 
-    Each switch is off until the owner turns it on, except "count_once":
+    "count_once" is on by default. A KMA made with create_kma or a build
+    request since 8 December 2026 also starts with "counts", "lessons" and
+    "reliability" on. Every other switch is off until the owner turns it on:
     - "counts": learn from each resolved case (a refit of each perspective).
+      A refit that passes its check is published without asking.
     - "predict": record a prediction before every reading.
     - "lessons": open a candidate lesson from each wrong call.
     - "notify": send its questions to people.
     - "count_once": a statement that several documents repeat counts once in
-      the forecast. On by default.
+      the forecast.
     - "reliability": people's case facts enter at each person's reliability,
       learned from the domain's resolved cases.
     - "confidence": a person's stated confidence sets the starting point of
@@ -778,8 +801,8 @@ async def get_kma_switches(agent_id: Id) -> dict[str, Any]:
       row's counts.
     - "pool": the KMA's forecast is its perspectives' pooled number, not their
       equal mean, once the pool has passed its check.
-    - "jam_claims": a build from the causal map also counts the Jam claims
-      that the Knowledge Agent's owner accepted.
+    - "jam_claims": a build from the causal map also counts the claims from
+      Jams that the map holds.
     "history" starts with each default, marked "by": "default", and can hold
     switches that no longer exist ("kar", "jam"). "sending" says whether the
     server sends messages at all.

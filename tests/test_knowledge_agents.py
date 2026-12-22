@@ -456,7 +456,7 @@ async def test_ask_knowledge_agent_verbose_marks_a_passage_found_by_keyword(
 
 async def test_ask_knowledge_agent_keeps_who_made_a_cited_jam_claim(api: FakeApi):
     routes, _ = api
-    # An accepted claim as kar_jam.shown gives it to an answer.
+    # A claim that the agent's map holds, as kar_jam.shown gives it to an answer.
     claim = {
         "id": "k1",
         "origin": "person",
@@ -499,23 +499,6 @@ async def test_ask_knowledge_agent_keeps_who_made_a_cited_jam_claim(api: FakeApi
             "jam_claim": claim,
         }
     ]
-
-
-async def test_ask_knowledge_agent_passes_on_the_refusal_of_a_learning_agent(
-    api: FakeApi,
-):
-    routes, requests = api
-    routes["POST", f"{AGENTS}/a1/query"] = httpx2.Response(
-        422,
-        json={
-            "detail": "Supply learning_request_key for a durable learned-model query"
-        },
-    )
-
-    result = await call_tool("ask_knowledge_agent", agent_id="a1", question="Rates?")
-
-    assert "422: Supply learning_request_key" in error_text(result)
-    assert "learning_request_key" not in sent(requests, "POST", f"{AGENTS}/a1/query")
 
 
 async def test_ask_knowledge_agent_verbose_reports_absent_details_as_null(
@@ -743,6 +726,72 @@ async def test_ask_knowledge_agent_sends_the_api_name_of_a_mode(api: FakeApi):
         "max_chunks": 8,
         "query_generation_mode": "strict_corpus",
     }
+
+
+# A page of a history (agent_history.history and page).
+HISTORY: dict[str, object] = {
+    "participant": {
+        "id": "a1",
+        "name": "Economist",
+        "type": "ai_agent",
+        "subtype": "knowledge",
+    },
+    "entries": [
+        {
+            "at": "2026-12-08T10:00:00+00:00",
+            "kind": "review_received",
+            "jam": "j1",
+            "response": "pr-1",
+            "quality": 4,
+            "comment": "Clear.",
+        },
+        {
+            "at": "2026-12-08T09:00:00+00:00",
+            "kind": "jam_response",
+            "jam": "j1",
+            "response": "pr-1",
+            "question": "Will the pilot succeed?",
+            "probability": 0.7,
+            "reason": "Uptake is strong.",
+        },
+    ],
+    "counts": {"jam_response": 4, "review_received": 9, "asked": 2},
+    "not_included": ["Questions put to a published agent through the public..."],
+    "more": True,
+}
+
+
+async def test_get_agent_history_reads_one_page_of_an_agents_history(api: FakeApi):
+    routes, requests = api
+    routes["GET", "/api/participants/a1/history"] = ok(HISTORY)
+
+    result = await call_tool(
+        "get_agent_history",
+        agent_id="a1",
+        limit=2,
+        before="2026-12-09T00:00:00+00:00",
+        kinds=["jam_response", "review_received"],
+    )
+
+    (request,) = requests
+    # CrowdSmart takes several kinds as one parameter, repeated.
+    assert request.url.params.multi_items() == [
+        ("limit", "2"),
+        ("before", "2026-12-09T00:00:00+00:00"),
+        ("kind", "jam_response"),
+        ("kind", "review_received"),
+    ]
+    assert result.structured_content == HISTORY
+
+
+async def test_get_agent_history_reads_your_own_history_by_default(api: FakeApi):
+    routes, requests = api
+    routes["GET", f"/api/participants/{USER_ID}/history"] = ok(HISTORY)
+
+    result = await call_tool("get_agent_history")
+
+    assert dict(requests[-1].url.params) == {"limit": "20"}
+    assert result.structured_content == HISTORY
 
 
 async def test_list_documents_returns_the_documents(api: FakeApi):

@@ -46,6 +46,7 @@ def kma_summary(agent_id: str = "a1", **fields: object) -> dict[str, object]:
         "id": agent_id,
         "name": "Rates KMA",
         "created_at": "2026-11-09T00:00:00",
+        "community_id": "c1",
         "document_count": 1,
         "learning_enabled": False,
         **fields,

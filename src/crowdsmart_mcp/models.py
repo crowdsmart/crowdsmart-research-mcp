@@ -51,7 +51,8 @@ async def run_model(
     and "interventions" as recorded, the "mode", the "request_key", and the
     version that ran (version_id, model_id, version_number, checksum,
     engine_version). get_model_run returns the same receipt later, to you only.
-    Only a released version runs: its "status" is "released".
+    Only a released version runs: its "status" is "released". A version that
+    its owner or an administrator withdrew is "retired" and no longer runs.
 
     Evidence is what was observed. An intervention is a variable set to a state
     from outside the model, so that its own causes no longer bear on it. "mode"
@@ -60,7 +61,9 @@ async def run_model(
 
     To retry a run safely, for example after a timeout, send it again with the
     same request_key. CrowdSmart then returns the receipt of the first run,
-    with "replayed": true, instead of adding another run.
+    with "replayed": true, instead of adding another run. Once the version is
+    retired, CrowdSmart refuses such a repeat too: read the receipt with
+    get_model_run.
 
     When a run fails, the error says why. What to do next:
     - a variable or state that the model does not have: check the names with
@@ -73,9 +76,7 @@ async def run_model(
       request_key;
     - not found: the version does not exist, or you may not read its model. You
       can read a model that you own, a model of a community you belong to, and
-      a model that came from a Jam that you can take part in;
-    - a model that belongs to a Knowledge Agent's adaptive learning (error
-      409): these tools do not serve it, and no other tool here does.
+      a model that came from a Jam that you can take part in.
 
     Args:
         version_id: The model version to run. Omit it when you give model_id
@@ -117,8 +118,7 @@ async def get_model_version(
     bindings. It also has the version's "checksum", "status", "version_number"
     and "model_id". Nothing is summarized, so a copy can be checked against the
     checksum. Not found means that the version does not exist or that you may
-    not read its model. These tools do not serve a model that belongs to a
-    Knowledge Agent's adaptive learning (error 409).
+    not read its model.
 
     Args:
         version_id: The model version, for example from a run's receipt. Omit
@@ -157,13 +157,12 @@ async def list_models(jam_id: Id) -> dict[str, Any]:
 
     A model is listed by the Jam that proposed it: there is no list of every
     model. A Jam's ID comes from list_jams (jams toolset). Each model has its
-    "id" (the model_id), its name and community, and "versions", newest first:
-    each with its "id" (the version_id), "version_number", "status",
-    "checksum", and the numbers of its variables and links ("node_count",
-    "edge_count"). Only the models that you may read are listed, and a model
-    that belongs to a Knowledge Agent's adaptive learning is left out. Run a
-    version whose status is "released" with run_model, or fetch it whole with
-    get_model_version.
+    "id" (the model_id), its name and community (null for a model from a Jam
+    that has none), and "versions", newest first: each with its "id" (the
+    version_id), "version_number", "status", "checksum", and the numbers of
+    its variables and links ("node_count", "edge_count"). Only the models that
+    you may read are listed. Run a version whose status is "released" with
+    run_model, or fetch it whole with get_model_version.
 
     Args:
         jam_id: The Jam that the models came from.

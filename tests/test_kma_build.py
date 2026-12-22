@@ -342,6 +342,19 @@ async def test_decide_kma_build_never_fills_in_a_missing_accept(api: FakeApi):
 
 async def test_get_kma_builds_shows_refits_and_revisions(api: FakeApi):
     routes, _ = api
+    # A build has the reader's warnings only while it waits for its definitions
+    # to be accepted (kma_v2_definition_warning.with_build_warnings).
+    build = {
+        "build": "b1",
+        "awaiting": "accept_definitions",
+        "definition_warnings": {
+            "reader": True,
+            "variables": {"tone": {"states": {"hawkish": "opinion"}, "why": "w"}},
+            "checked": 4,
+            "waiting": 0,
+            "failed": 0,
+        },
+    }
     refit = {"refit": "r2", "perspective": "p_main", "stage": "waiting", "waiting": 36}
     revision = {"revision": "a1", "perspective": "p_main", "stage": "review"}
     routes["GET", f"{KMA}/v2/build"] = ok(
@@ -349,7 +362,7 @@ async def test_get_kma_builds_shows_refits_and_revisions(api: FakeApi):
             "reader_registered": True,
             "reader": {"model": "m"},
             "domain": {"id": "rates"},
-            "builds": [{"build": "b1", "awaiting": "accept_variables"}],
+            "builds": [build],
             "refits": [refit],
             "revisions": [revision],
             "published": None,
@@ -366,7 +379,7 @@ async def test_get_kma_builds_shows_refits_and_revisions(api: FakeApi):
         "worker": {"state": "watching"},
         "domain_sources": 54,
         "published": None,
-        "builds": [{"build": "b1", "awaiting": "accept_variables"}],
+        "builds": [build],
         "refits": [refit],
         "revisions": [revision],
     }
@@ -660,22 +673,6 @@ async def test_submit_kma_build_request_sends_the_request_as_given(api: FakeApi)
     _ = await call_tool("submit_kma_build_request", request=real, request_key="k1")
 
     assert json.loads(requests[-1].content) == {"request": real, "request_key": "k1"}
-
-
-@pytest.mark.parametrize("tables", [None, "votes"])
-async def test_submit_kma_build_request_from_the_map_names_its_tables(
-    api: FakeApi, tables: str | None
-):
-    _, requests = api
-    request = build_request(build_source="map")
-    if tables is not None:
-        request["tables"] = tables
-
-    # CrowdSmart would accept this, and fail only after it has made the KMAs.
-    result = await call_tool("submit_kma_build_request", request=request)
-
-    assert '"arrows" or "elicitation"' in error_text(result)
-    assert requests == []
 
 
 async def test_submit_kma_build_request_sends_a_request_from_the_map(api: FakeApi):

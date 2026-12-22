@@ -51,11 +51,14 @@ async def correct_kma_case_outcome(
     date, so a corrected date alone can change it: the report works out the
     score after with the corrected date ("after_date").
 
-    What the report leaves out:
-    - With a KMA's "reliability" switch on, the record of how often each
-      person and reader was right stays as scored on the first outcome.
-    - With "learned_base_rate" on, the live forecasts of the domain's other
-      open cases follow the corrected outcome.
+    Show these two parts of the report too. Each is null when it does not
+    apply:
+    - "reliability": the record of how often each person and reader was right
+      is not scored again. For this case it stays as scored against the
+      outcome in "scored_against".
+    - "learned_base_rate": the KMAs that add the domain's resolved cases to
+      their base rate. Their live forecasts of the domain's other open cases
+      follow the corrected outcome.
 
     Args:
         domain_id: A domain you own.
@@ -90,12 +93,11 @@ async def retract_kma_case_outcome(
     An open case can be resolved again or marked not scored. The retracted
     outcome stays in the case's "resolution_history" (get_kma_domain). With
     preview (the default), nothing is written: the reply is the report of what
-    the retraction changes, as for correct_kma_case_outcome, with the same
-    things left out. Call again with preview false only when the domain's
-    owner has accepted it in the conversation. With a KMA's "reliability"
-    switch on, the retracted outcome stays in the record of how often each
-    person and reader was right, and a new outcome of the case is not scored
-    for it.
+    the retraction changes, as for correct_kma_case_outcome. Call again with
+    preview false only when the domain's owner has accepted it in the
+    conversation. When "reliability" in the report is not null, the retracted
+    outcome stays in the record of how often each person and reader was right,
+    and a new outcome of the case is not scored for it.
 
     Args:
         domain_id: A domain you own.
@@ -491,12 +493,14 @@ async def publish_kma_source_repair(
 
     Publish only when the KMA's owner has accepted the preview in the
     conversation. CrowdSmart refuses a candidate that changed after the
-    preview. When the domain has resolved cases that are not practice cases, a
-    refit starts at once to learn from them again. The reply names the next step: for example, publish
-    that refit with publish_kma_refit when it is ready, then start and publish
-    a revision (start_kma_revision and publish_kma_revision, kma_learning
-    toolset) to apply people's answers again. When the KMA's "counts" switch
-    is on, CrowdSmart publishes that refit itself, if it passes its check.
+    preview. Publishing queues the readings of the KMA's open cases, in the
+    background. When the domain has resolved cases that are not practice
+    cases, a refit starts at once to learn from them again. The reply names
+    the next step: for example, publish that refit with publish_kma_refit when
+    it is ready, then start and publish a revision (start_kma_revision and
+    publish_kma_revision, kma_learning toolset) to apply people's answers
+    again. When the KMA's "counts" switch is on, CrowdSmart publishes that
+    refit itself, if it passes its check.
 
     Args:
         agent_id: ID of a KMA you own.

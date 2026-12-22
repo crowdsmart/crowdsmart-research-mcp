@@ -20,12 +20,13 @@ from crowdsmart_mcp.app import kma_learning
 async def list_kma_needs(agent_id: Id) -> dict[str, Any]:
     """List what a KMA would like people to answer ("needs"), and the questions asked so far.
 
-    A need is raised by a build, a Jam round or a resolved case: for example a
-    model row whose answers disagree, a link the passages split on, or a wrong
-    call. Ask a need with ask_kma_need. Each question shows its wording (once
-    CrowdSmart's worker has worded it), respondents, answer-by date, status
-    and answers. Asking works out the KMA's needs afresh, so CrowdSmart refuses
-    an archived KMA (error 409) until it is restored.
+    A need is raised by a published build or refit, a resolved case or a
+    corrected outcome: for example a model row whose answers disagree, a link
+    the passages split on, or a wrong call. A Jam raises none. Ask a need with
+    ask_kma_need. Each question shows its wording (once CrowdSmart's worker
+    has worded it), respondents, answer-by date, status and answers. Asking
+    works out the KMA's needs afresh, so CrowdSmart refuses an archived KMA
+    (error 409) until it is restored.
 
     Args:
         agent_id: ID of a KMA you own. Not an archived one.
@@ -78,8 +79,8 @@ async def get_kma_cohort(domain_id: Id) -> dict[str, Any]:
     email goes out.
 
     Args:
-        domain_id: A domain you own, or one that a KMA of yours is attached to
-            (a KMA that is not archived).
+        domain_id: A domain you own, or one that a KMA of yours, archived or
+            not, is attached to.
     """
     return await api.call("GET", f"{DOMAINS}/{domain_id}/cohort")
 
@@ -95,8 +96,9 @@ async def invite_to_kma_cohort(domain_id: Id, email: str, why: str) -> dict[str,
     told.
 
     Args:
-        domain_id: A domain you own, or one that a KMA of yours is attached to
-            (a KMA that is not archived).
+        domain_id: A domain you own, or one that a KMA of yours is attached to.
+            When that KMA is archived, CrowdSmart refuses (error 409) until it
+            is restored.
         email: The person's email address.
         why: Why this person is invited. It is shown in the invitation.
     """
@@ -123,15 +125,15 @@ async def remove_from_kma_cohort(domain_id: Id, email: str) -> dict[str, Any]:
 async def list_kma_lessons(domain_id: Id) -> dict[str, Any]:
     """List a domain's lessons: the candidates that wrong calls opened, and what their owners stated of them.
 
-    For the owner of the domain or of one of its KMAs that is not archived.
-    When a case resolves against a KMA's call, and the KMA's "lessons" switch is on (set_kma_switch,
-    kma_build toolset), CrowdSmart opens a candidate lesson. "switches" says,
-    for each active KMA, whether that switch is on. Each lesson has its "id",
-    its "status" ("hypothesis", "tested" or "withdrawn"), its "events", and its
-    "record": the statement so far ("cause", "effect", "measure", "rule",
-    "check"), its "kind", and "raised_from": the KMA, the case, its forecast,
-    the outcome ("realised") and the surprise in bits. "case" gives the case's
-    title and outcome.
+    For the owner of the domain or of one of its KMAs, archived or not. When a
+    case resolves against a KMA's call, and the KMA's "lessons" switch is on
+    (set_kma_switch, kma_build toolset), CrowdSmart opens a candidate lesson.
+    "switches" says, for each active KMA, whether that switch is on. Each
+    lesson has its "id", its "status" ("hypothesis", "tested" or "withdrawn"),
+    its "events", and its "record": the statement so far ("cause", "effect",
+    "measure", "rule", "check"), its "kind", and "raised_from": the KMA, the
+    case, its forecast, the outcome ("realised") and the surprise in bits.
+    "case" gives the case's title and outcome.
 
     "raised_from"."explain" shows why the forecast missed: for each
     perspective, the readings that moved it most away from the outcome.
@@ -167,8 +169,10 @@ async def state_kma_lesson(
     """State a lesson: name its cause, and any other part of it, with the reason. Each change is a new version.
 
     For the domain's owner, or the owner of the KMA whose wrong call raised
-    the lesson, unless that KMA is archived. Use this only with the cause as the owner gave it in the
-    conversation: do not state your own reading of the miss as the owner's.
+    the lesson. When that KMA is archived, CrowdSmart refuses its owner (error
+    409) until it is restored. Use this only with the cause as the owner gave
+    it in the conversation: do not state your own reading of the miss as the
+    owner's.
     The parts left out keep their text, and the record of what raised the
     lesson never changes. CrowdSmart refuses a withdrawn lesson, and a lesson
     that belongs to all domains. The reply is the lesson as it now stands.
@@ -210,9 +214,10 @@ async def withdraw_kma_lesson(
     """Withdraw a lesson, with the reason. This cannot be undone.
 
     For the domain's owner, or the owner of the KMA whose wrong call raised
-    the lesson, unless that KMA is archived. The lesson stays on record, marked "withdrawn", and can no
-    longer be stated. Withdraw a lesson only when its owner decides it in the
-    conversation. The reply is the lesson as it now stands.
+    the lesson. When that KMA is archived, CrowdSmart refuses its owner (error
+    409) until it is restored. The lesson stays on record, marked "withdrawn",
+    and can no longer be stated. Withdraw a lesson only when its owner decides
+    it in the conversation. The reply is the lesson as it now stands.
 
     Args:
         domain_id: The lesson's domain.
