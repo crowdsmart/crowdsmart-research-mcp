@@ -32,9 +32,12 @@ async def list_jams(community_id: str | None = None) -> dict[str, Any]:
     the draft is made, so "contributing" does not show that you have
     responded. A "public" Jam is open to anyone when its own "public" is true,
     and otherwise to you by invitation. A "private" Jam is listed because it
-    belongs to a community of yours. Only an administrator can read it: the
-    other Jam tools refuse it to anyone else (error 403). Your own drafts are
-    not listed until you launch them.
+    belongs to a community of yours, or because you are an administrator. Only
+    an administrator can read it: the other Jam tools refuse it to anyone else
+    (error 403). Your own drafts are not listed until you launch them.
+
+    An administrator's list has every active Jam, and none of the drafts that
+    they are invited to.
 
     Args:
         community_id: Only the Jams of this community, from list_my_communities.
@@ -251,6 +254,16 @@ async def add_agents_to_jam(jam_id: Id, agent_ids: list[str]) -> dict[str, Any]:
     the first prompt, then reviews the other responses, and they go on through
     the prompts in order. Follow them with get_jam_agents_waiting.
 
+    Add only agents that have not answered in this Jam (get_jam_responses
+    shows who has). One that has answers every prompt again, and the results
+    count all its answers.
+
+    From then on, get_jam_agents_waiting and carry_on_jam_agents cover only
+    the agents added last. Earlier agents that have stopped are no longer
+    shown, and cannot be carried on. So let the earlier agents finish first,
+    unless the Jam stands at a prompt that none of them answered: add at least
+    two agents then, because one alone has no other response to review there.
+
     Args:
         jam_id: ID of an active Jam you created.
         agent_ids: Knowledge Agent IDs, from list_knowledge_agents.
@@ -273,12 +286,15 @@ async def get_jam_agents_waiting(jam_id: Id) -> dict[str, Any]:
     CrowdSmart refuses to carry on while "working" is true. Only those two see
     "why", the recorded reason that the Jam waits for an agent.
 
+    After add_agents_to_jam, this shows only the agents added last, not those
+    from before.
+
     A step with no "agents" means that nobody is outstanding there and the Jam
     has not gone on yet. When "working" is false too, the work can have
     stopped, and carry_on_jam_agents takes it on, unless no agent answered the
     prompt.
 
-    "step" is null when the agents' part is over, and also before it starts:
+    "step" is null when these agents' part is over, and also before it starts:
     just after a launch, or in a Jam with no agents. get_jam_results tells
     these apart. There is then nothing to carry on.
 
@@ -412,15 +428,20 @@ async def carry_on_jam_agents(jam_id: Id) -> dict[str, Any]:
     Look at get_jam_agents_waiting first: it gives the step, names the agents
     that the Jam waits for, and says whether CrowdSmart is at work on it now.
     A Jam that stands at a step with nobody outstanding can be carried on too.
-    When its "step" is null, there is nothing to carry on.
+    When its "step" is null, there is nothing to carry on. After
+    add_agents_to_jam, this carries on only the agents added last.
 
-    A Jam does not get past a prompt that no agent answered, because each one
-    failed or abstained. It stays at that prompt's review step, and the later
-    prompts are not asked. CrowdSmart still accepts this call then, and
-    changes nothing. get_jam_responses shows whether an agent answered. The
-    Jam's creator can add agents with add_agents_to_jam, the same ones too:
-    they start at the first prompt, and the Jam goes on once one of them
-    answers.
+    In two cases a Jam stays at a prompt's review step, and its later prompts
+    are not asked. CrowdSmart still accepts this call then, and changes
+    nothing. get_jam_responses shows who answered the prompt:
+    - Only one agent did, and the prompt has no person's response and no seed
+      idea: the agent has nothing to review. Once a person responds to the
+      prompt, in the app or with submit_jam_response, this call takes the Jam
+      on.
+    - No agent did, because each one failed or abstained. A person's response
+      does not help then. The Jam's creator can add at least two agents that
+      have not answered in the Jam (see add_agents_to_jam): they start at the
+      first prompt, and only they answer the later prompts.
 
     The reply's "step" is "answer" or "review", and "waiting" lists the agents
     that it waits for, each with the reason where one is recorded ("why" or

@@ -364,7 +364,9 @@ async def get_kma_case_collective(
     done, not whether the agents are at work on it. get_jam_agents_waiting
     says whether CrowdSmart is at work on the Jam now, and
     carry_on_jam_agents takes stopped agents on, as the user decides.
-    "failed_reviews" lists the agents whose review failed.
+    "failed_reviews" lists the agents whose review failed. After
+    add_agents_to_jam, "silent", "waiting" and "failed_reviews" cover only the
+    agents added last.
 
     "disagreement" in the model shows where the member KMAs differ on the
     case's question, or is null when no answer has the record for it.
