@@ -728,6 +728,8 @@ async def test_ask_knowledge_agent_sends_the_api_name_of_a_mode(api: FakeApi):
     }
 
 
+# Where the next page of a history starts: its last entry's time, digest and occurrence.
+NEXT_PAGE = f"v1.20261208090000000000.{'d' * 64}.1"
 # A page of a history (agent_history.history and page).
 HISTORY: dict[str, object] = {
     "participant": {
@@ -758,6 +760,7 @@ HISTORY: dict[str, object] = {
     "counts": {"jam_response": 4, "review_received": 9, "asked": 2},
     "not_included": ["Questions put to a published agent through the public..."],
     "more": True,
+    "next_before": NEXT_PAGE,
 }
 
 
@@ -769,7 +772,7 @@ async def test_get_agent_history_reads_one_page_of_an_agents_history(api: FakeAp
         "get_agent_history",
         agent_id="a1",
         limit=2,
-        before="2026-12-09T00:00:00+00:00",
+        before=NEXT_PAGE,
         kinds=["jam_response", "review_received"],
     )
 
@@ -777,7 +780,7 @@ async def test_get_agent_history_reads_one_page_of_an_agents_history(api: FakeAp
     # CrowdSmart takes several kinds as one parameter, repeated.
     assert request.url.params.multi_items() == [
         ("limit", "2"),
-        ("before", "2026-12-09T00:00:00+00:00"),
+        ("before", NEXT_PAGE),
         ("kind", "jam_response"),
         ("kind", "review_received"),
     ]

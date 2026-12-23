@@ -110,11 +110,13 @@ async def invite_to_kma_cohort(domain_id: Id, email: str, why: str) -> dict[str,
 async def remove_from_kma_cohort(domain_id: Id, email: str) -> dict[str, Any]:
     """Remove a person from a domain's cohort, or withdraw their invitation.
 
-    For the domain's owner or the owner of a KMA attached to it that is not
-    archived. A member can also leave: they remove their own email address.
+    A member can also leave the cohort of any domain: they remove their own
+    email address.
 
     Args:
-        domain_id: The domain.
+        domain_id: A domain you own, or one that a KMA of yours is attached to.
+            When that KMA is archived, CrowdSmart refuses (error 409) until it
+            is restored.
         email: The person's email address, from get_kma_cohort.
     """
     path = f"{DOMAINS}/{domain_id}/cohort/remove"

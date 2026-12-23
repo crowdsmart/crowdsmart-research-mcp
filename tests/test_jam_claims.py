@@ -35,9 +35,14 @@ async def test_list_my_jam_contributions_returns_the_consent_wording_unchanged(
                 "state": None,
                 "claims": None,
                 "error": None,
-                "offered_to": [{"id": "a2", "name": "Economist"}],
+                "consent_version": None,
+                "needs_consent": False,
+                "recipients_changed": False,
+                "offered_to": [],
+                "available_to": [{"id": "a2", "name": "Economist"}],
             },
             # An agent's offer that is done and gave no claim: "error" says why.
+            # An agent has joined the Jam since the offer was made.
             {
                 "proposition_id": "pr-2",
                 "kind": "agent",
@@ -49,7 +54,14 @@ async def test_list_my_jam_contributions_returns_the_consent_wording_unchanged(
                 "state": "done",
                 "claims": 0,
                 "error": "1 of the passages it cited are not stored passages of...",
+                "consent_version": 2,
+                "needs_consent": False,
+                "recipients_changed": True,
                 "offered_to": [{"id": "a2", "name": "Economist"}],
+                "available_to": [
+                    {"id": "a2", "name": "Economist"},
+                    {"id": "a3", "name": "Historian"},
+                ],
             },
         ],
     }
@@ -60,12 +72,17 @@ async def test_list_my_jam_contributions_returns_the_consent_wording_unchanged(
     assert result.structured_content == listed
 
 
-async def test_offer_jam_contribution_sends_the_version_the_user_agreed_to(
+async def test_offer_jam_contribution_sends_the_wording_and_agents_the_user_agreed_to(
     api: FakeApi,
 ):
     routes, requests = api
     path = f"{CONTRIBUTIONS}/pr-1"
-    offered = {"proposition_id": "pr-1", "offered": True, "state": "queued"}
+    offered = {
+        "proposition_id": "pr-1",
+        "offered": True,
+        "state": "queued",
+        "consent_version": 2,
+    }
     routes["POST", path] = ok(offered)
 
     result = await call_tool(
@@ -74,17 +91,32 @@ async def test_offer_jam_contribution_sends_the_version_the_user_agreed_to(
         proposition_id="pr-1",
         offered=True,
         consent_version=2,
+        expected_agents=["a2", "a3"],
     )
 
-    assert sent(requests, "POST", path) == {"offered": True, "consent_version": 2}
+    # CrowdSmart refuses the offer when it would go to other agents than these.
+    assert sent(requests, "POST", path) == {
+        "offered": True,
+        "consent_version": 2,
+        "expected_agents": ["a2", "a3"],
+    }
     assert result.structured_content == offered
 
 
-async def test_offer_jam_contribution_never_offers_without_consent(api: FakeApi):
+@pytest.mark.parametrize(
+    "agreed", [{}, {"consent_version": 2}, {"expected_agents": ["a2"]}]
+)
+async def test_offer_jam_contribution_never_offers_without_consent(
+    api: FakeApi, agreed: dict[str, object]
+):
     _, requests = api
 
     result = await call_tool(
-        "offer_jam_contribution", jam_id="j1", proposition_id="pr-1", offered=True
+        "offer_jam_contribution",
+        jam_id="j1",
+        proposition_id="pr-1",
+        offered=True,
+        **agreed,
     )
 
     assert "consent" in error_text(result)
@@ -95,7 +127,12 @@ async def test_offer_jam_contribution_withdraws_without_consent(api: FakeApi):
     routes, requests = api
     path = f"{CONTRIBUTIONS}/pr-1"
     routes["POST", path] = ok(
-        {"proposition_id": "pr-1", "offered": False, "state": "withdrawn"}
+        {
+            "proposition_id": "pr-1",
+            "offered": False,
+            "state": "withdrawn",
+            "consent_version": 2,
+        }
     )
 
     result = await call_tool(
@@ -164,11 +201,26 @@ async def test_list_jam_claims_lists_the_claims_and_what_waits(api: FakeApi):
                 "proposition_id": "pr-1",
                 "offered": True,
                 "consent_version": 1,
+                "expected_agents": ["a2"],
             },
             "POST",
             f"{CONTRIBUTIONS}/pr-1",
             400,
             "Consent to the current wording (version 2) is needed",
+        ),
+        (
+            "offer_jam_contribution",
+            {
+                "jam_id": "j1",
+                "proposition_id": "pr-1",
+                "offered": True,
+                "consent_version": 2,
+                "expected_agents": ["a2"],
+            },
+            "POST",
+            f"{CONTRIBUTIONS}/pr-1",
+            409,
+            "The recipients changed. Review the list and agree again.",
         ),
         (
             "list_jam_claims",

@@ -95,18 +95,16 @@ async def test_list_jams_trims_each_jam(api: FakeApi):
                 listed_jam("j3", "public", public=False),
                 # Listed because of the community, and closed to the caller.
                 listed_jam("j4", "private", public=False),
+                # A draft that the caller is invited to, registered in it or not.
                 listed_jam("j5", "invited_pending", public=False, status="draft"),
-                # CrowdSmart registers an invited person who has an account when
-                # the draft is made, so a draft can be "contributing" too.
-                listed_jam("j6", "contributing", public=False, status="draft"),
-                listed_jam("j7", "contributing", public=False),
+                listed_jam("j6", "contributing", public=False),
             ],
             "summary": {
-                "total": 7,
+                "total": 6,
                 "public": 2,
                 "private": 1,
                 "created": 1,
-                "contributing": 2,
+                "contributing": 1,
             },
         }
     )
@@ -135,8 +133,7 @@ async def test_list_jams_trims_each_jam(api: FakeApi):
         ("j3", "public", "active", False),
         ("j4", "private", "active", False),
         ("j5", "invited_pending", "draft", False),
-        ("j6", "contributing", "draft", False),
-        ("j7", "contributing", "active", False),
+        ("j6", "contributing", "active", False),
     ]
 
 
@@ -388,7 +385,17 @@ WAITING: dict[str, object] = {
     "working": False,
     "may_carry_on": True,
 }
-NOBODY_WAITED_FOR: dict[str, object] = {
+# Every agent has reviewed, and the work stopped before the next prompt.
+STOPPED_BETWEEN_STEPS: dict[str, object] = {
+    "jam_id": "j1",
+    "step": "review",
+    "agents": [],
+    "last_activity": "2026-12-12T10:00:00+00:00",
+    "working": False,
+    "may_carry_on": True,
+}
+# The agents' part is over, or it has not started.
+NOTHING_LEFT: dict[str, object] = {
     "jam_id": "j1",
     "step": None,
     "agents": [],
@@ -451,7 +458,8 @@ NO_FAULT_LINE: dict[str, object] = {
     ("tool", "path", "reply"),
     [
         ("get_jam_agents_waiting", f"{JAM}/agents-waiting", WAITING),
-        ("get_jam_agents_waiting", f"{JAM}/agents-waiting", NOBODY_WAITED_FOR),
+        ("get_jam_agents_waiting", f"{JAM}/agents-waiting", STOPPED_BETWEEN_STEPS),
+        ("get_jam_agents_waiting", f"{JAM}/agents-waiting", NOTHING_LEFT),
         ("get_jam_fault_line", f"{JAM}/fault-line", FAULT_LINE),
         ("get_jam_fault_line", f"{JAM}/fault-line", NO_FAULT_LINE),
     ],
@@ -498,10 +506,12 @@ def proposition(
 CITATION: dict[str, object] = {
     "index": 1,
     "source": "uptake.pdf",
+    "document": "uptake.pdf",
     "excerpt": "uptake | Part 1 of 2: Uptake was 40%...",
     "chunk_id": "c1",
     "similarity": 0.65,
     "document_id": "d1",
+    "agent_id": "id-Economist",
     "download_url": "/api/knowledge-agents/id-Economist/documents/d1/download",
 }
 
@@ -555,6 +565,7 @@ async def test_get_jam_responses_shows_who_wrote_what_and_its_citations(api: Fak
                         "document": "uptake.pdf",
                         "document_id": "d1",
                         "excerpt": "uptake | Part 1 of 2: Uptake was 40%...",
+                        "agent_id": "id-Economist",
                     }
                 ],
             },
@@ -608,22 +619,43 @@ async def test_get_jam_responses_keeps_the_notices_of_an_as_of_narrative(
     assert "as_of" not in second
 
 
-async def test_get_jam_responses_names_the_documents_a_kma_cites_from_its_model(
+async def test_get_jam_responses_names_the_agent_that_holds_what_a_kma_cites(
     api: FakeApi,
 ):
     routes, _ = api
     answer = proposition("The model reads a hold [1].", "Rates KMA", "ai_agent", 0.3)
-    # A KMA's answer from its model (kma_v2_collective._Cites): the document's name
-    # is under "document", where a Knowledge Agent's citation has "source".
+    # A KMA's answer from its model (kma_v2_collective._Cites). Another KMA of the
+    # domain holds the first document, and CrowdSmart knows no holder of the
+    # second. The third is as stored before 22 December 2026: no "source".
     answer["metadata"] = {
         "citations": [
             {
                 "index": 1,
                 "document": "boc_statement.txt",
+                "source": "boc_statement.txt",
                 "document_id": "d7",
                 "chunk_id": "d7#0",
                 "excerpt": "The Bank held its policy rate.",
-            }
+                "agent_id": "id-Growth KMA",
+                "download_url": "/api/knowledge-agents/id-Growth KMA/documents/d7/download",
+            },
+            {
+                "index": 2,
+                "document": "minutes.txt",
+                "source": "minutes.txt",
+                "document_id": "d8",
+                "chunk_id": "d8#0",
+                "excerpt": "Members agreed to wait.",
+                "agent_id": None,
+                "download_url": None,
+            },
+            {
+                "index": 3,
+                "document": "speech.txt",
+                "document_id": "d9",
+                "chunk_id": "d9#0",
+                "excerpt": "Inflation is easing.",
+            },
         ],
         "generation_metadata": {"ka_v2": True, "pipeline": "kma_model"},
     }
@@ -638,7 +670,22 @@ async def test_get_jam_responses_names_the_documents_a_kma_cites_from_its_model(
             "document": "boc_statement.txt",
             "document_id": "d7",
             "excerpt": "The Bank held its policy rate.",
-        }
+            "agent_id": "id-Growth KMA",
+        },
+        {
+            "index": 2,
+            "document": "minutes.txt",
+            "document_id": "d8",
+            "excerpt": "Members agreed to wait.",
+            "agent_id": None,
+        },
+        {
+            "index": 3,
+            "document": "speech.txt",
+            "document_id": "d9",
+            "excerpt": "Inflation is easing.",
+            "agent_id": None,
+        },
     ]
 
 
@@ -812,14 +859,20 @@ async def test_submit_jam_response_submits_nothing_that_the_prompt_does_not_take
     assert not [r for r in requests if r.method == "POST"]
 
 
-async def test_submit_jam_response_reports_a_jam_you_cannot_take_part_in(
-    api: FakeApi,
+@pytest.mark.parametrize(
+    ("status", "detail"),
+    [
+        (403, "No access to this jam"),
+        (409, "Jam is still a draft"),
+        (409, "Jam is closed"),
+    ],
+)
+async def test_submit_jam_response_reports_a_jam_that_takes_no_response_from_you(
+    api: FakeApi, status: int, detail: str
 ):
     routes, _ = api
     routes["GET", f"{JAM}/questions"] = ok(QUESTIONS)
-    routes["POST", SUBMIT] = httpx2.Response(
-        403, json={"detail": "No access to this jam"}
-    )
+    routes["POST", SUBMIT] = httpx2.Response(status, json={"detail": detail})
 
     result = await call_tool(
         "submit_jam_response",
@@ -829,4 +882,4 @@ async def test_submit_jam_response_reports_a_jam_you_cannot_take_part_in(
         probability=0.7,
     )
 
-    assert error_text(result).endswith("403: No access to this jam")
+    assert error_text(result).endswith(f"{status}: {detail}")

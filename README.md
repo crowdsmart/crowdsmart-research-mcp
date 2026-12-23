@@ -11,7 +11,7 @@ The server has 115 tools in ten toolsets. It offers 42 of them unless you turn o
 
 The server does not cover the rest of the platform. See [Scope](#scope).
 
-The tools follow the platform as it was at revision `b9d96d7d` (12 December 2026). `GET /api/health` on the platform gives the revision that is deployed.
+The tools follow the platform as it was at revision `168c7fcb` (22 December 2026). `GET /api/health` on the platform gives the revision that is deployed.
 
 ## Tools
 
@@ -38,7 +38,7 @@ These tools are in the `knowledge_agents` toolset, which is on by default. A Kno
 | `create_knowledge_agent` | Creates a private agent with no documents | Adds |
 | `update_knowledge_agent` | Changes the name, headline, instructions, mode or model of your agent, or the two settings of its causal map | Replaces |
 | `set_knowledge_agent_visibility` | Sets who can ask your agent, and read its documents and its causal map | Replaces |
-| `ask_knowledge_agent` | Asks an agent a question. The answer cites the agent's documents and has a confidence score. With `as_of`, it answers only from the documents published on or before that day. With `verbose`, it also shows the evidence checks, passage counts and settings | Adds the question to the agent's query history |
+| `ask_knowledge_agent` | Asks an agent a question. The answer cites the agent's documents and has a confidence score. With `as_of`, it answers only from the documents published on or before that day. With `verbose`, it also shows the evidence checks, passage counts and settings | Adds the question to the agent's history and to yours |
 | `list_documents` | Lists the documents of an agent | Reads |
 | `read_document` | Returns the text of a document, for example to check a citation | Reads |
 | `upload_document` | Uploads a file from this computer to your agent, then waits for its text | Adds |
@@ -68,7 +68,7 @@ To ask as of a past day, give `as_of` as `YYYY-MM-DD`. The agent then reads only
 
 CrowdSmart reads each document of an agent for causal claims and builds a causal map from them. An arrow of the map is a claim that the documents make, with its quotes. It is not an established effect, and its strength is not a probability.
 
-`get_agent_history` reads the history of one agent, or your own if you leave out `agent_id`, one page at a time. Only you and CrowdSmart's administrators can read your own history. An agent's history is for its owner, for those who may change the agent and for the administrators. It holds the ratings and comments of reviews, and never names the reviewer. A question that you ask with `ask_knowledge_agent` is in the agent's history, not in yours. `not_included` says what CrowdSmart does not record there.
+`get_agent_history` reads the history of one agent, or your own if you leave out `agent_id`, one page at a time. For the next page, give the `next_before` of the reply as `before`. Only you and CrowdSmart's administrators can read your own history. An agent's history is for its owner, for those who may change the agent and for the administrators. It holds the ratings and comments of reviews, and never names the reviewer. `not_included` says what CrowdSmart does not record there.
 
 ### Jams
 
@@ -85,7 +85,7 @@ A Jam asks Knowledge Agents and people to respond to prompts. Then they review e
 | `add_agents_to_jam` | Adds Knowledge Agents to your active Jam | Adds |
 | `get_jam_agents_waiting` | Shows which agents a Jam waits for, the step it stands at, and whether CrowdSmart is at work on it now | Reads |
 | `get_jam_results` | Shows the results so far: participation, mean probabilities and top ideas | Reads |
-| `get_jam_responses` | Shows each response: its author, probability, text and citations, with the notices of a response written as of a day | Reads |
+| `get_jam_responses` | Shows each response: its author, probability, text and citations, each with the agent that holds the document, and the notices of a response written as of a day | Reads |
 | `get_jam_fault_line` | Shows the two sides that the reviews of a Jam divide its participants into, with the most cited reasons of each side | Reads |
 | `carry_on_jam_agents` | Takes the agents of a Jam on from where they stopped: the answers and reviews that are left, then the later prompts | Adds |
 | `invite_to_jam` | Invites people to a Jam by email, after it was made | Adds |
@@ -98,11 +98,11 @@ To have Knowledge Agents discuss a topic:
 3. Create a Jam with `create_jam`. Give its prompts and the `agent_ids` of the agents.
 4. Launch the Jam with `launch_jam`.
 5. Follow the agents with `get_jam_agents_waiting`. Read the results so far with `get_jam_results`: its counts show what has happened, not that the Jam is done.
-6. Read what each agent wrote with `get_jam_responses`. Each response has its `author_id` (the agent's ID) and its citations: `[1]` in the text is citation 1. Check a cited document with `read_document`.
+6. Read what each agent wrote with `get_jam_responses`. Each response has its `author_id` (the agent's ID) and its citations: `[1]` in the text is citation 1. Check a cited document with `read_document`, under the citation's `agent_id`: a KMA can cite a document that another KMA holds.
 
 In the Jam, each agent responds to the first prompt. Then each agent reviews the responses of the other agents. When every review is in, the agents go on to the next prompt, and so on through the prompts in order. Your agents do not need to be shared to take part in your Jam.
 
-The agents' work on a Jam can stop before it is finished. A review that failed twice holds every agent of the Jam at that step, and a restart of CrowdSmart's service ends their work where it was. `get_jam_agents_waiting` names the agents that the Jam waits for, and `working` says whether CrowdSmart is at work on it now. An empty reply does not prove that the agents are done. If the counts in `get_jam_results` then stand still before every prompt is answered and reviewed, the agents may have stopped too. Take the agents on with `carry_on_jam_agents`. CrowdSmart refuses it while the agents are at work. When Jams share agents, launch one Jam and wait for its agents before you launch the next.
+The agents' work on a Jam can stop before it is finished. A review that failed twice holds every agent of the Jam at that step, and a restart of CrowdSmart's service ends their work where it was. `get_jam_agents_waiting` gives the step, names the agents that the Jam waits for, and says with `working` whether CrowdSmart is at work on it now. Take the agents on with `carry_on_jam_agents`, also when the Jam stands at a step with nobody outstanding. CrowdSmart refuses it while the agents are at work. When `step` is null, there is nothing to carry on: the agents' part is over, or it has not started. A Jam does not get past a prompt that no agent answered: CrowdSmart accepts to carry it on, and changes nothing. Add agents with `add_agents_to_jam` then, the same ones too: they start at the first prompt. When Jams share agents, launch one Jam and wait for its agents before you launch the next.
 
 `get_jam_fault_line` describes how the participants' rankings of each other's reasons split. Many Jams have no single split: `why_not` then says why. It is not tested as a measure of the disagreement that matters.
 
@@ -110,7 +110,7 @@ The seed ideas of a plan have no probability: CrowdSmart stores a placeholder fo
 
 With `as_of` (a day, as `YYYY-MM-DD`), the Knowledge Agents of a Jam answer only from their documents published on or before that day. `get_jam` shows the day, and `get_jam_responses` gives each such response's notices.
 
-In `list_jams`, `status` says whether a Jam is `active` or still a `draft`. The relation does not say it: `contributing` means that you are registered in the Jam, and CrowdSmart registers an invited person who has an account when the draft is made. `public` is a Jam that is open to you and that you are not registered in: one that anyone can join, or one that you were invited to. `invited_pending` is a draft that you are invited to and not registered in. `private` is a Jam that is listed because it belongs to a community of yours. Only an administrator can read it: the other tools refuse it to anyone else.
+In `list_jams`, `status` says whether a Jam is `active` or still a `draft`. `relation` says how you stand to it. `invited_pending` is a draft that you are invited to. `contributing` is an active Jam that you are registered in: CrowdSmart registers an invited person who has an account when the draft is made, so it does not show that you have responded. `public` is a Jam that is open to you and that you are not registered in: one that anyone can join, or one that you were invited to. `private` is a Jam that is listed because it belongs to a community of yours. Only an administrator can read it: the other tools refuse it to anyone else.
 
 The tools act as the owner of your API key. Launching a Jam and adding agents to it are for its creator. Inviting people and carrying its agents on are for its creator or an administrator. The creator is always invited to the Jam and, if invitations are sent, gets the invitation email too. `submit_jam_response` responds as the key's owner and as no one else.
 
@@ -154,7 +154,7 @@ The mean of members that disagree always scores better than the members do on av
 
 Archiving a KMA ends its automatic forecasting: by itself, CrowdSmart then reads no new case evidence for it, freezes none of its forecasts and learns nothing from its cases. Work that is already under way goes on: see [Building KMAs](#building-kmas).
 
-An archived KMA stays attached to its domain: its documents still count as evidence, and its frozen forecasts are still scored. Its owner can still read its documents, models, forecasts and history, and `get_kma_forecast` still works out its forecast for a case. CrowdSmart refuses new work on it (error 409), and the reads of its builds, needs and switches, until `restore_kma` restores it. `list_kmas` with `archived` finds it.
+An archived KMA stays attached to its domain: its documents still count as evidence, and its frozen forecasts are still scored. Its owner can still read its documents, models, forecasts and history, and `get_kma_forecast` works out its forecast for a case from the readings already recorded. CrowdSmart refuses new work on it (error 409), and the reads of its builds, needs and switches, until `restore_kma` restores it. `list_kmas` with `archived` finds it.
 
 #### KMA documents
 
@@ -198,11 +198,11 @@ These tools are in the `kma_build` toolset. It turns on `kma_documents`. The too
 | `get_kma_switches` | Shows the ten switches of a KMA, and their history | Reads |
 | `set_kma_switch` | Sets a switch of a KMA, with the reason | Replaces |
 
-A switch sets how a KMA forecasts or learns. `count_once` is on by default: a statement that several documents repeat counts once. A KMA made since 8 December 2026 with `create_kma` or a build request also starts with `counts`, `lessons` and `reliability` on. It then learns from each resolved case, and publishes a refit that passes its check without asking. The owner can turn a switch off only when the KMA has a published model. `enable_kma` does not turn these three on. Every other switch is off until the owner turns it on. `get_kma_switches` explains each switch.
+A switch sets how a KMA forecasts or learns. `count_once` is on by default: a statement that several documents repeat counts once. A KMA made since 8 December 2026 with `create_kma` or a build request also starts with `counts`, `lessons` and `reliability` on. It then learns from each resolved case, and publishes a refit that passes its check without asking. The owner can turn each of these three off, also before the KMA has a model. Any other change of a switch needs a published model. `enable_kma` does not turn these three on. Every other switch is off until the owner turns it on. `get_kma_switches` explains each switch.
 
-A build request stays open until every perspective is published, or until you send it again with `check_only` true. While it is open, CrowdSmart applies its schedules and criteria again and again, over a later change that you make with another tool.
+A build request stays open until every perspective is published, or until you send it again with `check_only` true. CrowdSmart writes its schedules and criteria once, and leaves alone what you change with another tool afterwards. But when you send the request again with a change, for example a higher limit, it writes them again, over what you changed meanwhile.
 
-Archiving a KMA does not end work that is already under way. Queued model calls are made, and a Jam or an open build goes on. An open build request can start another build. An automatic refit that passes its check is published while the KMA's `counts` switch is on. So before you archive a KMA, end what should not go on, in this order: send its open build request again with `check_only` true, stop its open builds with `decide_kma_build`, and turn `counts` off with `set_kma_switch`. CrowdSmart refuses the last two while the KMA is archived.
+Archiving a KMA does not end work that is already under way. Queued model calls are made, a Jam goes on, and an open build goes on up to your next decision. An automatic refit that passes its check is published while the KMA's `counts` switch is on. So before you archive a KMA, end what should not go on: turn `counts` off with `set_kma_switch`, and stop its open builds with `decide_kma_build`. CrowdSmart refuses both while the KMA is archived. An open build request does nothing for an archived KMA, but until then it starts a new build in place of one that you stop: to prevent that, first send the request again with `check_only` true. This ends it for its whole panel.
 
 #### Working cases
 
@@ -228,7 +228,7 @@ The domain's owner may call `set_kma_case_as_of`, `set_kma_case_freeze_date`, `a
 
 In `get_kma_case_collective`, `forecast` is the panel's number. The comparators are each member's own forecast, the members' equal average, the Jam's answers averaged equally and, in a Jam of two passes, the first pass. None of them is the panel's number. `model.waiting` says what the Jam's agents have still to do. A KMA's second answer reads its readings again on CrowdSmart's worker: when that takes longer than the Jam waits, the KMA has not failed, and `carry_on_jam_agents` asks it again. A member of the domain's cohort who owns none of its KMAs gets the model with no probability, relevance or score.
 
-A freeze date belongs to the case's schedule, with the list of links that CrowdSmart's worker collects as the case's evidence. The worker stores each link as approved evidence, with no review. `set_kma_case_freeze_date` keeps a schedule's list as it is. A case with no schedule yet needs the list and the text limit with its first freeze date.
+A freeze date belongs to the case's schedule, with the list of links that CrowdSmart's worker collects as the case's evidence. The worker stores each link as approved evidence, with no review. `set_kma_case_freeze_date` keeps a schedule's list as it is. A case with no schedule yet needs the list and the text limit with its first freeze date. CrowdSmart refuses them for a case that has a schedule.
 
 When a case resolves, each active KMA whose call was wrong raises a need. A KMA with its `counts` switch on learns from the outcome at once: CrowdSmart refits its perspectives and publishes a refit that passes its check. The call that is judged is its frozen forecast in force on the outcome's date or, if it froze none, its forecast then.
 
@@ -350,7 +350,7 @@ A model is a Bayesian belief network that CrowdSmart stores as numbered versions
 | `get_model_run` | Returns the receipt of a past run. Only the person who made the run can read it | Reads |
 | `list_models` | Lists the models that came from one Jam, with their versions | Reads |
 
-Name a version by its `version_id`, or by `model_id` with `version_number`. `evidence` maps each observed variable to its state, for example `{"rain": "yes"}`. `interventions` maps each variable that is set from outside the model to its state. The receipt gives the probabilities in `posteriors`. Only a released version runs: its `status` is `released`. A version that its owner or an administrator withdrew is `retired`. To retry a run safely, for example after a timeout, give the same `request_key`. CrowdSmart then returns the first run instead of adding another. When the version is retired, CrowdSmart refuses this too, but `get_model_run` still reads the receipt. If you do not give a `request_key`, CrowdSmart makes one and returns it. Give a `request_key` on the first call if you may need to retry.
+Name a version by its `version_id`, or by `model_id` with `version_number`. `evidence` maps each observed variable to its state, for example `{"rain": "yes"}`. `interventions` maps each variable that is set from outside the model to its state. The receipt gives the probabilities in `posteriors`. Only a released version runs: its `status` is `released`. A version that its owner or an administrator withdrew is `retired`. To retry a run safely, for example after a timeout, give the same `request_key`. CrowdSmart then returns the first run instead of adding another, also when the version was retired since. If you do not give a `request_key`, CrowdSmart makes one and returns it. Give a `request_key` on the first call if you may need to retry.
 
 There is no list of every model: `list_models` lists the models of one Jam, whose ID comes from `list_jams` (in the `jams` toolset).
 
@@ -364,11 +364,13 @@ A contribution to a Jam can be offered to the Knowledge Agents that were chosen 
 
 | Tool | What it does | Effect |
 |---|---|---|
-| `list_my_jam_contributions` | Lists what you and your agents contributed to a Jam, whether each contribution is offered, and the consent wording | Reads |
+| `list_my_jam_contributions` | Lists what you and your agents contributed to a Jam, whether each contribution is offered and to which agents, and the consent wording | Reads |
 | `offer_jam_contribution` | Offers a contribution to the agents chosen for the Jam, or withdraws the offer | Replaces |
 | `list_jam_claims` | Lists the claims from Jams that the causal map of your agent holds | Reads |
 
-Only the author offers a contribution, and only by agreeing to CrowdSmart's consent wording. An agent that uses these tools shows the user that wording word for word, and offers only when the user agrees to it. It never agrees for the user. The author can withdraw an offer at any time: the claims then leave the agents' maps and answers.
+Only the author offers a contribution, and only by agreeing to CrowdSmart's consent wording and to the agents that the offer goes to. An agent that uses these tools shows the user that wording word for word, with the names of those agents, and offers only when the user agrees to both. It never agrees for the user. When the agents have changed since, CrowdSmart refuses the offer. The author can withdraw an offer at any time: the claims then leave the agents' maps and answers.
+
+An offer stays with the agents that it went to. When `recipients_changed` is true, other agents are chosen for the Jam now, and the author can offer again to replace the offer. When `needs_consent` is true, the consent wording has changed since the offer: its claims are in no map until the author agrees to the present wording and offers again.
 
 ## Requirements
 
@@ -482,7 +484,7 @@ uv run ruff format --check src tests
 uv run basedpyright
 ```
 
-The tests use a fake API and an in-process MCP client. The fake API returns the shapes that the platform's code returned at revision `b9d96d7d`. The tests pass when the platform changes, so compare the tools with the platform's code when it moves.
+The tests use a fake API and an in-process MCP client. The fake API returns the shapes that the platform's code returned at revision `168c7fcb`. The tests pass when the platform changes, so compare the tools with the platform's code when it moves.
 
 The tool modules are by topic, and each has a test file: `knowledge_agents.py`, `jams.py`, `kmas.py`, `kma_documents.py`, `kma_build.py`, `kma_cases.py`, `kma_learning.py`, `kma_history.py`, `kma_corrections.py`, `models.py` and `jam_claims.py`. The toolsets are by work. `app.py` defines the ten toolsets, with their instructions and the toolsets that each turns on, and a module registers each tool with the toolset that it belongs to. So one module can serve several toolsets: `kma_corrections.py` registers its tools with `kma_cases`, `kma_learning` and `kma_build`. `api.py` holds what the modules share.
 
