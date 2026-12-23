@@ -25,16 +25,16 @@ async def list_jams(community_id: str | None = None) -> dict[str, Any]:
     """List the active Jams you can see, and the draft Jams that you are invited to.
 
     "status" is "active", or "draft" for a Jam that is not launched yet.
-    "relation" is "created" (you made it), "contributing" (you are registered
-    in it), "public" (open to you, and you are not registered in it),
-    "invited_pending" (a draft that you are invited to, and not registered in)
-    or "private". CrowdSmart registers an invited person who has an account
-    when the draft is made. So "contributing" can be a draft, and does not
-    show that you have responded. A "public" Jam is open to anyone when its
-    own "public" is true, and otherwise to you by invitation. A "private" Jam
-    is listed because it belongs to a community of yours. Only an
-    administrator can read it: the other Jam tools refuse it to anyone else
-    (error 403). Your own drafts are not listed until you launch them.
+    "relation" is "created" (you made it), "invited_pending" (a draft that you
+    are invited to), "contributing" (an active Jam that you are registered
+    in), "public" (open to you, and you are not registered in it) or
+    "private". CrowdSmart registers an invited person who has an account when
+    the draft is made, so "contributing" does not show that you have
+    responded. A "public" Jam is open to anyone when its own "public" is true,
+    and otherwise to you by invitation. A "private" Jam is listed because it
+    belongs to a community of yours. Only an administrator can read it: the
+    other Jam tools refuse it to anyone else (error 403). Your own drafts are
+    not listed until you launch them.
 
     Args:
         community_id: Only the Jams of this community, from list_my_communities.
@@ -273,12 +273,14 @@ async def get_jam_agents_waiting(jam_id: Id) -> dict[str, Any]:
     CrowdSmart refuses to carry on while "working" is true. Only those two see
     "why", the recorded reason that the Jam waits for an agent.
 
-    An empty reply ("step" is null) does not prove that the agents are done.
-    It is the same just after a launch, and when the work stopped with nobody
-    outstanding. Its "working" and "may_carry_on" are always false, for the
-    Jam's creator too: do not go by them. Compare it with get_jam_results:
-    when prompts are still without responses or reviews, the creator or an
-    administrator may still take the agents on with carry_on_jam_agents.
+    A step with no "agents" means that nobody is outstanding there and the Jam
+    has not gone on yet. When "working" is false too, the work can have
+    stopped, and carry_on_jam_agents takes it on, unless no agent answered the
+    prompt.
+
+    "step" is null when the agents' part is over, and also before it starts:
+    just after a launch, or in a Jam with no agents. get_jam_results tells
+    these apart. There is then nothing to carry on.
 
     Args:
         jam_id: Jam ID.
@@ -293,13 +295,10 @@ async def get_jam_results(jam_id: Id) -> dict[str, Any]:
     "funnel" counts what has happened so far, not whether the Jam is done: the
     participants (people and agents), the participants who responded, the
     responses, the reviewers and the reviews. An agent that fails or abstains
-    adds nothing. get_jam_agents_waiting names the agents that the Jam waits
-    for. If it names nobody and these counts stand still before every prompt
-    is answered and reviewed, the agents may have stopped:
-    carry_on_jam_agents may take them on.
-    "prompts" gives each prompt's number of responses and, for a prediction
-    prompt, the mean probability. "top_ideas" are the five most relevant
-    responses.
+    adds nothing. get_jam_agents_waiting shows what the agents have still to
+    do. "prompts" gives each prompt's number of responses and, for a
+    prediction prompt, the mean probability. "top_ideas" are the five most
+    relevant responses.
 
     Args:
         jam_id: Jam ID.
@@ -312,6 +311,7 @@ def _response(proposition: dict[str, Any]) -> dict[str, Any]:
     generation: dict[str, Any] = metadata.get("generation_metadata") or {}
     # CrowdSmart stores every seed with the placeholder 0.5, which nobody stated.
     seed = proposition.get("is_seed") or proposition.get("participant_type") == "seed"
+    cited: list[dict[str, Any]] = metadata.get("citations") or []
     response = {
         "id": proposition["proposition_id"],
         "prompt_order": proposition["prompt_order"],
@@ -320,7 +320,11 @@ def _response(proposition: dict[str, Any]) -> dict[str, Any]:
         "author_type": proposition.get("participant_type"),
         "probability": None if seed else proposition.get("contributor_rating"),
         "text": proposition["text"],
-        "citations": api.citations(metadata.get("citations")),
+        # The agent that holds the document: a KMA can cite another KMA's.
+        "citations": [
+            {**item, "agent_id": citation.get("agent_id")}
+            for item, citation in zip(api.citations(cited), cited, strict=True)
+        ],
     }
     if generation.get("notices"):
         response["notices"] = generation["notices"]
@@ -336,17 +340,21 @@ async def get_jam_responses(
     """Read the responses in a Jam: who wrote each one, its probability, text and citations.
 
     Use it to see what each Knowledge Agent said. "author_id" is the agent's ID.
+    The seed ideas of the Jam's plan have the author_type "seed" and no
+    probability. "probability" is the author's estimate, for a prediction
+    prompt. A response that an agent wrote as of a day has "notices", for
+    example how many documents it left out, and "as_of": the day, the counts
+    and the digests of the documents it could read. Show each notice with the
+    response.
+
     A citation such as [1] in the text is citation 1 of the response: read its
-    document with read_document(author_id, document_id). The seed ideas of the
-    Jam's plan have the author_type "seed" and no probability. "probability" is
-    the author's estimate, for a prediction prompt. A response that an agent
-    wrote as of a day has "notices", for example how many documents it left
-    out, and "as_of": the day, the counts and the digests of the documents it
-    could read. Show each notice with the response. A KMA that answers a
-    case's question from its model cites the case's evidence, which can be a
-    document of another KMA of the domain: read_document then finds no such
-    document under the author. A citation with no document_id is a claim from
-    a Jam, not a document.
+    document with read_document(agent_id, document_id). The citation's
+    "agent_id" is the agent that holds the document. That is the author, or
+    another KMA of the domain when a KMA answers a case's question from its
+    model. When it is null, use the author_id. In a response from before 22
+    December 2026, a KMA's citation can name the KMA itself for a document
+    that another one holds: read_document then does not find it. A citation
+    with no document_id is a claim from a Jam, not a document.
 
     Args:
         jam_id: Jam ID.
@@ -401,10 +409,18 @@ async def carry_on_jam_agents(jam_id: Id) -> dict[str, Any]:
     reviews not made on the prompt the agents stand at, then the prompts after
     it. That makes model calls. No agent is asked twice.
 
-    Look at get_jam_agents_waiting first: it names the agents that the Jam
-    waits for, and says whether CrowdSmart is at work on it now. When it names
-    nobody although get_jam_results shows prompts without responses or
-    reviews, this may still take the agents on.
+    Look at get_jam_agents_waiting first: it gives the step, names the agents
+    that the Jam waits for, and says whether CrowdSmart is at work on it now.
+    A Jam that stands at a step with nobody outstanding can be carried on too.
+    When its "step" is null, there is nothing to carry on.
+
+    A Jam does not get past a prompt that no agent answered, because each one
+    failed or abstained. It stays at that prompt's review step, and the later
+    prompts are not asked. CrowdSmart still accepts this call then, and
+    changes nothing. get_jam_responses shows whether an agent answered. The
+    Jam's creator can add agents with add_agents_to_jam, the same ones too:
+    they start at the first prompt, and the Jam goes on once one of them
+    answers.
 
     The reply's "step" is "answer" or "review", and "waiting" lists the agents
     that it waits for, each with the reason where one is recorded ("why" or
@@ -452,7 +468,8 @@ async def submit_jam_response(
     never an answer of your own. Each call adds a response, and a response
     cannot be changed or withdrawn here, so do not send one twice. You must be
     able to take part in the Jam: its creator, an invitee, or anyone for a
-    public Jam.
+    public Jam. CrowdSmart refuses a response to a draft or a closed Jam
+    (error 409).
 
     Args:
         jam_id: Jam ID.

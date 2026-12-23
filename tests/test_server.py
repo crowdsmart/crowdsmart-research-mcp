@@ -581,7 +581,6 @@ async def test_unexpected_responses_are_reported(
         ("get_agent_history", {"agent_id": "a1/../../human-auth/api-key"}),
         ("get_agent_history", {"agent_id": "a1", "limit": 0}),
         ("get_agent_history", {"agent_id": "a1", "limit": 501}),
-        # CrowdSmart answers a kind that it does not know with an empty page.
         ("get_agent_history", {"agent_id": "a1", "kinds": ["answered"]}),
         ("read_document", {"agent_id": "a1", "document_id": "d1", "max_chars": -1}),
         ("get_kma_domain", {"domain_id": "d1/../../human-auth/api-key"}),

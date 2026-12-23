@@ -743,7 +743,25 @@ async def test_get_kma_build_request_returns_the_status_whole(api: FakeApi):
                     "later_dates": [],
                     "characters": 18000,
                     "accepted": "Public and dated.",
-                }
+                    "stored": True,
+                    "stored_published": "2026-10-27",
+                    "date_mismatch": True,
+                },
+                {
+                    "name": "evidence_c1_01-Statement.txt",
+                    "title": "Statement",
+                    "ref": "https://example.org/statement",
+                    "role": "case",
+                    "of": "c1",
+                    "published": "2026-10-20",
+                    "date_from": "the request",
+                    "later_dates": [],
+                    "characters": 2000,
+                    "accepted": "Public and dated.",
+                    "stored": True,
+                    "stored_published": "2026-10-20",
+                    "holder": "a1",
+                },
             ],
             "perspectives": {
                 "Rates Inflation KMA": {
@@ -751,7 +769,13 @@ async def test_get_kma_build_request_returns_the_status_whole(api: FakeApi):
                     "brief": {"draft": "Reads for the path of inflation..."},
                 }
             },
-            "cases": {},
+            "cases": {
+                "c1": {
+                    "added": "already there",
+                    "schedule": "left alone because the schedule changed since "
+                    + "submission",
+                }
+            },
             "owner": ["Rates Inflation KMA: accept or edit its drafted brief"],
             "notes": [],
             "limit": {"limit": 200, "counted": 3},

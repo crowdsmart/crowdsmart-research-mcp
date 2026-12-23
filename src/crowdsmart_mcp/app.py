@@ -213,10 +213,11 @@ A contribution to a Jam can be offered to the Knowledge Agents chosen for the Ja
 claims then join their causal maps (get_knowledge_agent_causal_map) under its author's \
 name, and their answers may state them. No agent's owner accepts or rejects a claim: \
 it stays until the author withdraws the offer. list_my_jam_contributions lists your \
-contributions to a Jam, and those of your agents, with the consent wording. \
-offer_jam_contribution offers one, or withdraws the offer: show the person the consent \
-wording word for word, and offer only when they agree to it in the conversation. \
-list_jam_claims lists the claims from Jams that an agent of yours holds.""",
+contributions to a Jam, and those of your agents, with the consent wording and the \
+agents that an offer goes to. offer_jam_contribution offers one, or withdraws the offer: \
+show the person the consent wording word for word, with those agents' names, and offer \
+only when they agree to both in the conversation. list_jam_claims lists the claims from \
+Jams that an agent of yours holds.""",
     requires=("jams",),
 )
 

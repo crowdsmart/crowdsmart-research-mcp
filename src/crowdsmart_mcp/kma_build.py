@@ -186,8 +186,8 @@ async def create_kma(
     A new KMA learns from outcomes from the start: its "counts", "lessons" and
     "reliability" switches are on. Once it has a model, it refits its tables
     from the domain's resolved cases and publishes a refit that passes its
-    check, without asking. Tell the user: the owner can turn a switch off
-    (set_kma_switch) only when the KMA has a published model.
+    check, without asking. Tell the user: the owner can turn each of the three
+    off (set_kma_switch), also before the KMA has a model.
 
     The reply gives the "request_key" of this creation, and so does the error
     when the call fails. If you call again for the same KMA, for example after
@@ -206,9 +206,7 @@ async def create_kma(
             list_my_communities: one that you belong to. Default: your default
             community.
         request_key: The "request_key" of an earlier call of this creation, to
-            finish it. Omit it for a new KMA. For a KMA made before 8 December
-            2026, giving its key also turns on each of the three learning
-            switches that was never set.
+            finish it. Omit it for a new KMA.
     """
     user = await api.me()
     community = community_id or await api.default_community(user["user_id"])
@@ -307,22 +305,23 @@ async def archive_kma(agent_id: Id, reason: str = "") -> dict[str, Any]:
 
     An archived KMA leaves list_kmas. By itself, CrowdSmart then reads no new
     case evidence for it, freezes none of its forecasts, learns nothing from a
-    case that resolves and sends none of its questions to people.
+    case that resolves and sends none of its questions to people. A build
+    request that is still open starts no build for it and decides nothing in
+    its build. The request goes on with the other KMAs of its panel, and with
+    this one once it is restored.
 
-    Work already under way goes on: queued model calls, a Jam, an open build,
-    refit or revision up to the owner's next decision, and an open build
-    request, which can also start a build. An automatic refit that passes its
-    check is published while the KMA's "counts" switch is on. So before you
-    archive the KMA, end what should not go on, in this order:
-    - A build request that is still open: send it again with
-      submit_kma_build_request, with the request and request_key that
-      get_kma_build_request shows, but check_only true. This ends it for its
-      whole panel. Left open, it starts a new build in place of one that you
-      stop.
-    - An open build: stop it with decide_kma_build.
+    Work already under way goes on: queued model calls, a Jam, and an open
+    build, refit or revision up to the owner's next decision. An automatic
+    refit that passes its check is published while the KMA's "counts" switch
+    is on. So before you archive the KMA, end what should not go on:
     - An automatic refit: turn "counts" off with set_kma_switch, and the refit
       waits for the owner.
-    CrowdSmart refuses the last two while the KMA is archived (error 409).
+    - An open build: stop it with decide_kma_build. If a build request that is
+      still open made it, first end that request, which otherwise starts a new
+      build in its place: send it again with submit_kma_build_request, with
+      the request and request_key that get_kma_build_request shows, but
+      check_only true. This ends it for its whole panel.
+    CrowdSmart refuses both decisions while the KMA is archived (error 409).
 
     The KMA stays attached to its domain: its documents still count as
     evidence for the domain's other KMAs, and its frozen forecasts are still
@@ -330,8 +329,8 @@ async def archive_kma(agent_id: Id, reason: str = "") -> dict[str, Any]:
     (error 409), and the reads of its builds, needs and switches, until it is
     restored. Its owner can still read its documents, models, forecasts and
     history, and the records of its domain's cases, cohort and lessons as the
-    owner of a KMA. get_kma_forecast still works out its forecast for a case,
-    and can queue readings for it. While it is archived, the tools that change
+    owner of a KMA. get_kma_forecast works out its forecast for a case from
+    the readings already recorded. While it is archived, the tools that change
     the domain's cases, cohort and lessons refuse its owner, unless they own
     the domain or another of its KMAs that is not archived.
     Archive a KMA only when its owner decides it in the conversation. The
@@ -351,7 +350,8 @@ async def restore_kma(agent_id: Id, reason: str = "") -> dict[str, Any]:
 
     The KMA has its documents, models and domain, with what the work under way
     changed meanwhile (see archive_kma). CrowdSmart now reads the case
-    evidence that it left unread. It does not make up for a set freeze date
+    evidence that it left unread, and a build request that is still open goes
+    on with the KMA. CrowdSmart does not make up for a set freeze date
     whose latest time has passed, and it starts no refit for a case that
     resolved meanwhile: the next refit counts that case. Restore a KMA only
     when its owner decides it in the conversation. The reply's "archived" is
@@ -650,9 +650,8 @@ async def submit_kma_build_request(
     Send a request first with check_only true: CrowdSmart reads and reports
     everything, and stores nothing. Show the user the report, with the
     documents set aside. While a request has only been a check, any field can
-    change when it is sent again under its request_key. A corrected "title" or
-    "published" of a document already read may not be used: send that request
-    under a new key.
+    change when it is sent again under its request_key, for example to correct
+    a document's "title" or "published".
 
     Send it again with the same request_key and check_only false only when the
     user decides it in the conversation: it then makes the domain and the
@@ -666,9 +665,13 @@ async def submit_kma_build_request(
     A request on an existing domain ("domain_id") can replace what the domain
     has. "criteria" replaces the domain's criteria. A "schedule" for a case
     already there keeps its evidence links, but replaces its max_chars and its
-    freeze date (none given removes the date). Until every perspective is
-    published, CrowdSmart applies both again and again, over a later change
-    made elsewhere. Leave both out unless the user decides to replace them.
+    freeze date (none given removes the date). Leave both out unless the user
+    decides to replace them.
+
+    On any domain, CrowdSmart writes a request's schedules and criteria once,
+    and leaves alone what someone changes after the request was sent. But a
+    request sent again with a change, for example a higher limit, writes them
+    again, over what was changed meanwhile.
 
     The request's fields (CrowdSmart refuses a field that it does not know):
     - "workspace": the community that the KMAs belong to, from
@@ -745,16 +748,26 @@ async def get_kma_build_request(request_id: Id) -> dict[str, Any]:
       where the date was read ("date_from"), and the later dates that its text
       gives ("later_dates"). It is "accepted" (the rule's text), "set_aside"
       (the reasons) or still "waiting" (for what). "stored" true means that its
-      KMA holds it. A stored document that could not be read this time has
-      "not_read" with the reason, and is not set aside. "next_try" says from
-      when CrowdSmart asks again for a document that it could not read.
+      KMA holds it; for a case's evidence, "holder" names that KMA.
+      "date_mismatch" true means that it is stored with another publication
+      date ("stored_published") than this report's "published": show the user
+      both. A stored document that could not be read this time has "not_read"
+      with the reason, and is not set aside. "next_try" says from when
+      CrowdSmart asks again for a document that it could not read.
     - "perspectives": by name, each one's KMA ("agent_id"), its "brief" (a
       "draft" waits for accept_kma_build_brief) and its "build": its ID,
       stage, what it awaits and the screening rule's decisions. Carry a build
       on with get_kma_builds and decide_kma_build.
-    - "owner": what waits on the owner; "notes"; "cases"; and "limit": the
-      limit and the model calls "counted" against it. A request stopped at
-      its limit goes on when it is sent again with a higher one.
+    - "owner": what waits on the owner. For an archived KMA it says that the
+      KMA "was not created": the KMA exists, and the request goes on with it
+      once restore_kma restores it.
+    - "cases" and "notes": what was done with each case and with the criteria.
+      A schedule or criteria "left alone" because they "changed since
+      submission" can be the request's own: CrowdSmart says so also after the
+      request wrote them. get_kma_case_freezes (kma_cases toolset) and
+      get_kma_domain show what is in force.
+    - "limit": the limit and the model calls "counted" against it. A request
+      stopped at its limit goes on when it is sent again with a higher one.
     "queue" says how many model calls wait, the request's own and others'.
     "request" is the request as last sent.
 
@@ -846,8 +859,12 @@ async def set_kma_switch(
     does. A switch changes how the KMA forecasts or learns from then on: set
     one only as the KMA's owner decides.
 
+    Before the KMA has a published model, CrowdSmart takes one change only: to
+    turn off "counts", "lessons" or "reliability" on a KMA that started with
+    it on. It refuses any other (error 409).
+
     Args:
-        agent_id: ID of a KMA you own, with a published model.
+        agent_id: ID of a KMA you own. Not an archived one.
         switch: The switch, as get_kma_switches names it.
         on: The new setting.
         reason: Why it changes. Recorded with the change.

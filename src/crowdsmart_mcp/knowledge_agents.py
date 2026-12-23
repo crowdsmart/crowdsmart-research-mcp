@@ -27,7 +27,7 @@ DocumentSet = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 # A publication date: a day (2026-03-14), a month (2026-03) or a year (2026).
 PublicationDate = Annotated[str, Field(pattern=r"^\d{4}(-\d{2}(-\d{2})?)?$")]
 
-# The kinds of entry in a history. The API answers any other kind with an empty page.
+# The kinds of entry in a history. The API refuses any other kind (error 422).
 HistoryKind = Literal[
     "asked",
     "asked_an_agent",
@@ -297,7 +297,7 @@ async def ask_knowledge_agent(
     "corpus_extractive" or "abstained"). "knowledge_source" is "documents" unless
     general-knowledge backfill contributed. Each question is asked on its own,
     without earlier questions as context. CrowdSmart records each question in
-    the agent's query history.
+    the agent's history and in yours (get_agent_history).
 
     A written answer has a length limit (1,000 tokens). An answer that reaches
     it is cut off: CrowdSmart gives the complete sentences, each checked as any
@@ -719,15 +719,13 @@ async def get_agent_history(
     "not_included" with the history as it is: it says what CrowdSmart does not
     record here.
 
-    "more" is true when older entries remain. For the next page, give the last
-    entry's "at" as before. An entry that has the same time, or no time, is
-    then left out: to be sure of every entry, ask for a larger page instead.
+    "more" is true when older entries remain. For the next page, give
+    "next_before" as before, exactly as it is, with the same kinds: the pages
+    then leave out no entry and repeat none.
 
     A person's history is only for that person. An agent's is for its owner
     and for those who may change the agent. An administrator can read any. It
     holds the ratings and comments of reviews, and never names the reviewer.
-    A question that you ask with ask_knowledge_agent is in the agent's
-    history and not in yours, because the tool does not say who asks.
 
     A KMA's sealed records are not here in full: get_kma_history,
     get_kma_published_version, get_kma_build_record and
@@ -738,7 +736,9 @@ async def get_agent_history(
             KMA of yours. Omit for your own history.
         limit: The most entries to return, 1 to 500 (default 20). An entry can
             hold a whole answer.
-        before: Only entries older than this time (ISO 8601).
+        before: The "next_before" of the page before, for the next page. Or a
+            time (ISO 8601): only the entries older than it, and those with no
+            recorded time.
         kinds: Only entries of these kinds. "asked" is a question to the
             agent, and "asked_an_agent" one that a person asked. "reply_asked"
             and "reply_given" are follow-up questions on a Jam response.

@@ -98,11 +98,11 @@ def citations(
 ) -> list[dict[str, Any]]:
     """The citations of an answer or a Jam response: [n] in the text is citation n.
 
-    The document's name is "source" in a Knowledge Agent's citation, and "document"
-    in the citation of a KMA that answers a Jam from its model. A citation of a claim
-    from a Jam keeps its "jam_claim": it has no document. verbose adds the passage's chunk_id and its retrieval scores, with the marks of
-    a passage found by a title or phrase match ("found_by", "ranked_by_boost",
-    "similarity_is") when CrowdSmart gives them.
+    CrowdSmart gives the document's name as "source" and as "document". A Jam response
+    stored before 22 December 2026 has one of the two. A citation of a claim from a Jam
+    keeps its "jam_claim": it has no document. verbose adds the passage's chunk_id and
+    its retrieval scores, with the marks of a passage found by a title or phrase match
+    ("found_by", "ranked_by_boost", "similarity_is") when CrowdSmart gives them.
     """
     result: list[dict[str, Any]] = []
     for citation in raw or []:

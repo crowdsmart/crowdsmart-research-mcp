@@ -140,17 +140,18 @@ async def set_kma_case_freeze_date(
 
     The freeze date is part of the case's schedule, with the list of documents
     that the worker collects as the case's evidence and the most text kept
-    from each. Setting or removing the date keeps both as they are. While a
-    build request that gives the case a schedule is open, CrowdSmart puts the
-    request's own freeze date back.
+    from each. Setting or removing the date keeps both as they are. A build
+    request that gives the case a schedule leaves this change alone, until the
+    request is sent again with a change of its own: it then writes its own
+    freeze date again.
 
     For a case with no schedule yet, give both max_chars and evidence too, and
     only as the domain's owner gave them: the worker fetches each link in
     evidence and stores it as approved, tagged evidence of the case, with no
     review. Without them, CrowdSmart refuses (error 409, "this case has no
-    schedule yet"). It answers the same for a case ID that the domain does not
-    have: check the ID with get_kma_domain first. This tool does not replace
-    the max_chars or evidence of a schedule that it finds.
+    schedule yet"). For a case that has a schedule, leave both out: CrowdSmart
+    refuses them (error 409, "The schedule changed"), so this tool never
+    replaces a schedule's evidence list.
 
     Args:
         domain_id: A domain you own.
@@ -174,33 +175,19 @@ async def set_kma_case_freeze_date(
             "A freeze date is two times: give freeze_at and freeze_by, or neither to "
             + "remove the freeze date."
         )
-    # CrowdSmart takes one of the two alone only for a case that has a schedule, whose
-    # own max_chars or evidence it would then replace.
-    if (max_chars is None) != (evidence is None):
-        raise ToolError(
-            "A case's first schedule needs both max_chars and evidence (an empty list "
-            + "for none). For a case that has a schedule, leave both out."
-        )
     body: dict[str, Any] = {}
     if freeze_at is not None:
         body = {"freeze_at": freeze_at, "freeze_by": freeze_by}
-    if max_chars is not None:
+    if max_chars is not None or evidence is not None:
         if freeze_at is None:
             raise ToolError(
                 "max_chars and evidence make a case's first schedule, with a freeze "
                 + "date: give freeze_at and freeze_by too, or leave both out."
             )
-        # The worker stores each listed link as approved evidence, so this tool does
-        # not replace the list of a schedule that is already there. One that someone
-        # makes between this read and the write is still replaced: CrowdSmart has no
-        # write that only makes a first schedule.
-        listed = await api.call("GET", f"{DOMAINS}/{domain_id}/schedules")
-        if listed["schedules"].get(case_id) is not None:
-            raise ToolError(
-                f"Case {case_id} has a schedule: this tool keeps its max_chars and "
-                + "evidence as they are, so leave both out."
-            )
-        body |= {"max_chars": max_chars, "evidence": evidence}
+        # Revision 0 is a case with no schedule. CrowdSmart refuses this for a case that
+        # has one: the worker stores each listed link as approved evidence, so this tool
+        # does not replace a list.
+        body |= {"max_chars": max_chars, "evidence": evidence, "expected_seq": 0}
     path = f"{DOMAINS}/{domain_id}/cases/{case_id}/schedule"
     result = await api.call("POST", path, json=body)
     return {"case_id": case_id, "schedule": result["schedule"]}
@@ -388,9 +375,10 @@ async def get_kma_case_collective(
     own factor, so both can be right. Many effects are real but very small: do
     not present such a factor as a push.
 
-    A citation in "reasons" has the wrong "agent_id" and "download_url" when a
-    KMA cites a document that another KMA of the domain holds: they name the
-    KMA that cites it, not the one that holds it.
+    A citation in "reasons" names the agent that holds its document
+    ("agent_id", for read_document), or null when CrowdSmart does not know it.
+    A KMA's answer from before 22 December 2026 can name the KMA itself
+    instead, for a document that another KMA of the domain holds.
 
     "movement" gives each participant's first and second answer. "freezes"
     lists every freeze of the collective forecast, "frozen" is the one in

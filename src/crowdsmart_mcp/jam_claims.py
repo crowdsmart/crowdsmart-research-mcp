@@ -4,8 +4,8 @@ A contribution to a Jam (a person's response, or the passages that a Knowledge A
 cited) can be offered to the Knowledge Agents chosen for the Jam. Each causal claim read
 in it then joins those agents' maps as its author's claim, not a document's, and their
 answers can state it. No agent's owner accepts or rejects a claim. Only the author
-offers, by agreeing to CrowdSmart's consent wording, and the author can withdraw the
-offer at any time.
+offers, by agreeing to CrowdSmart's consent wording and to the agents that the offer goes
+to, and the author can withdraw the offer at any time.
 """
 
 from typing import Any
@@ -24,9 +24,11 @@ async def list_my_jam_contributions(jam_id: Id) -> dict[str, Any]:
     Each contribution has its "proposition_id", its "kind" ("person" for your
     own response, "agent" for a response of a Knowledge Agent you own), who it
     is "by", its "prompt" and "text", and whether it is "offered".
-    "offered_to" lists the Knowledge Agents chosen for the Jam now, to which
-    an offer made now goes. An offer that already stands went to those chosen
-    when it was made.
+    "available_to" lists the Knowledge Agents that an offer made now goes to.
+    "offered_to" lists those that the offer in force went to, and is empty
+    when there is none. "recipients_changed" is true when an offer is in force
+    and the two lists differ: the claims stay with the agents in "offered_to"
+    until the author offers again or withdraws the offer.
 
     Once offered, "state" says where its reading stands ("queued", "reading",
     "done" or "failed", with "error"), and "claims" how many claims were read
@@ -37,10 +39,12 @@ async def list_my_jam_contributions(jam_id: Id) -> dict[str, Any]:
 
     "consent" holds the wording that an author agrees to when they offer: the
     text under "person" for their own contribution, and under "agent" for an
-    agent's. "consent_version" is the version of that wording, which
-    offer_jam_contribution takes. An offer made under the earlier wording
-    (until 8 December 2026), by which each agent's owner still decided on a
-    claim, stands now without that decision.
+    agent's. The "consent_version" beside it is the version of that wording,
+    which offer_jam_contribution takes. A contribution's own "consent_version"
+    is the one that its offer was made under. "needs_consent" is true for an
+    offer made under another wording than the present one: its claims are in
+    no map and no answer until the author agrees to the present wording and
+    offers again.
 
     Args:
         jam_id: A Jam that you take part in, or created.
@@ -54,6 +58,7 @@ async def offer_jam_contribution(
     proposition_id: Id,
     offered: bool,
     consent_version: int | None = None,
+    expected_agents: list[str] | None = None,
 ) -> dict[str, Any]:
     """Offer a Jam contribution to the Knowledge Agents chosen for the Jam, or withdraw the offer.
 
@@ -69,11 +74,19 @@ async def offer_jam_contribution(
     read such an agent, and the agent's answers may state it. It stays until
     the author withdraws the offer.
 
-    Before an offer, show the user the consent wording for the contribution's
-    kind ("consent" in list_my_jam_contributions), word for word. Offer only
-    when the user agrees to that wording in the conversation, and pass the
-    consent_version that came with it. Never agree for the user. To withdraw
-    an offer, set offered to false: no consent is needed, and the
+    Before an offer, show the user two things from list_my_jam_contributions:
+    the consent wording for the contribution's kind ("consent"), word for
+    word, and the names in the contribution's "available_to". Offer only when
+    the user agrees to both in the conversation, and pass the consent_version
+    and the agents' IDs that came with them. Never agree for the user. When
+    the agents have changed since, CrowdSmart refuses the offer (error 409):
+    list the contributions again, show the new names and ask again.
+
+    Offering again, as the user decides, replaces the offer in force: agents
+    added to the Jam since then get the claims, and agents no longer chosen
+    for it lose them.
+
+    To withdraw an offer, set offered to false: no consent is needed, and the
     contribution's claims then leave those agents' maps and answers. The Jam's
     own record of the contribution does not change.
 
@@ -81,19 +94,22 @@ async def offer_jam_contribution(
         jam_id: The Jam.
         proposition_id: The contribution, from list_my_jam_contributions.
         offered: true to offer the contribution, false to withdraw the offer.
-        consent_version: For an offer: the "consent_version" from
-            list_my_jam_contributions, once the user has agreed to the
-            wording.
+        consent_version: For an offer: the "consent_version" that
+            list_my_jam_contributions gives beside "consent", once the user
+            has agreed to the wording.
+        expected_agents: For an offer: the ID of each agent in the
+            contribution's "available_to", once the user has agreed to them.
     """
-    if offered and consent_version is None:
+    if offered and (consent_version is None or expected_agents is None):
         raise ToolError(
             "An offer needs the author's consent: show the user the consent wording "
-            + "from list_my_jam_contributions, and give its consent_version only when "
-            + "they agree to it."
+            + "and the contribution's available_to from list_my_jam_contributions, and "
+            + "give the consent_version and those agents' IDs as expected_agents only "
+            + "when they agree to both."
         )
     body: dict[str, Any] = {"offered": offered}
     if offered:
-        body["consent_version"] = consent_version
+        body |= {"consent_version": consent_version, "expected_agents": expected_agents}
     path = f"/api/kar/jams/{jam_id}/contributions/{proposition_id}"
     return await api.call("POST", path, json=body)
 

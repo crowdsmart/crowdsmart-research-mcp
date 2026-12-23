@@ -321,18 +321,10 @@ async def test_set_kma_case_freeze_date_removes_the_date_with_an_empty_body(
     assert result.structured_content == {"case_id": "c1", "schedule": written}
 
 
-def schedules(schedule: dict[str, object] | None) -> dict[str, object]:
-    """GET .../schedules: each case's schedule, with who wrote it."""
-    return {
-        "schedules": {} if schedule is None else {"c1": {**schedule, "by": USER_ID}}
-    }
-
-
 async def test_set_kma_case_freeze_date_makes_the_schedule_of_a_case_with_none(
     api: FakeApi,
 ):
     routes, requests = api
-    routes["GET", f"{DOMAINS}/rates/schedules"] = ok(schedules(None))
     routes["POST", f"{CASE}/schedule"] = ok({"schedule": {"max_chars": 8000}})
 
     _ = await call_tool(
@@ -344,10 +336,13 @@ async def test_set_kma_case_freeze_date_makes_the_schedule_of_a_case_with_none(
         **TIMES,
     )
 
-    assert [r.method for r in requests] == ["GET", "POST"]
+    # Revision 0 is a case with no schedule: CrowdSmart refuses the request when the
+    # case has one, so this never replaces an evidence list.
+    assert [r.method for r in requests] == ["POST"]
     assert sent(requests, "POST", f"{CASE}/schedule") == {
         "max_chars": 8000,
         "evidence": [],
+        "expected_seq": 0,
         **TIMES,
     }
 
@@ -358,44 +353,38 @@ async def test_set_kma_case_freeze_date_makes_the_schedule_of_a_case_with_none(
         ({"freeze_at": TIMES["freeze_at"]}, "freeze_at and freeze_by"),
         # They go only with a new freeze date.
         ({"max_chars": 8000, "evidence": []}, "with a freeze date"),
-        # The worker stores each listed link as approved evidence, so a
-        # schedule's own list is not replaced here.
-        ({**TIMES, "max_chars": 500, "evidence": []}, "leave both out"),
     ],
 )
-async def test_set_kma_case_freeze_date_does_not_replace_an_evidence_list(
+async def test_set_kma_case_freeze_date_sends_nothing_without_both_times(
     api: FakeApi, arguments: dict[str, object], message: str
 ):
-    routes, requests = api
-    routes["GET", f"{DOMAINS}/rates/schedules"] = ok(
-        schedules({"max_chars": 12000, "evidence": [LINK]})
-    )
+    _, requests = api
 
     result = await call_tool(
         "set_kma_case_freeze_date", domain_id="rates", case_id="c1", **arguments
     )
 
     assert message in error_text(result)
-    assert not [r for r in requests if r.method == "POST"]
+    assert requests == []
 
 
-@pytest.mark.parametrize("half", [{"max_chars": 500}, {"evidence": []}])
-async def test_set_kma_case_freeze_date_refuses_half_of_a_first_schedule(
-    api: FakeApi, half: dict[str, object]
+@pytest.mark.parametrize(
+    "given", [{"max_chars": 500, "evidence": []}, {"max_chars": 500}, {"evidence": []}]
+)
+async def test_set_kma_case_freeze_date_never_replaces_an_evidence_list(
+    api: FakeApi, given: dict[str, object]
 ):
     routes, requests = api
-    routes["GET", f"{DOMAINS}/rates/schedules"] = ok(schedules(None))
-    routes["POST", f"{CASE}/schedule"] = ok({"schedule": {**TIMES, **half}})
+    # CrowdSmart's answer for a case that has a schedule, which is not revision 0.
+    detail = "The schedule changed. Reload it before saving again."
+    routes["POST", f"{CASE}/schedule"] = httpx2.Response(409, json={"detail": detail})
 
     result = await call_tool(
-        "set_kma_case_freeze_date", domain_id="rates", case_id="c1", **TIMES, **half
+        "set_kma_case_freeze_date", domain_id="rates", case_id="c1", **TIMES, **given
     )
 
-    # CrowdSmart takes one of the two only for a case that has a schedule. So a
-    # request with one could only replace that field of a schedule that someone
-    # made after the read, for example their evidence list with an empty one.
-    assert "both max_chars and evidence" in error_text(result)
-    assert requests == []
+    assert sent(requests, "POST", f"{CASE}/schedule")["expected_seq"] == 0
+    assert error_text(result).endswith(f"409: {detail}")
 
 
 async def test_get_kma_case_freezes_returns_the_view_with_its_assumptions(
@@ -722,8 +711,10 @@ async def test_a_new_case_tool_passes_on_crowdsmarts_refusal(
 @pytest.mark.parametrize(
     "detail",
     [
-        # Also the answer for a case that the domain does not have.
         "max_chars: this case has no schedule yet, so there is none to keep: give it",
+        "unknown case c1",
+        # Someone else changed the schedule at the same moment.
+        "This setting changed. Reload it before saving again.",
         "the case's set freeze time has come: its schedule is fixed",
     ],
 )

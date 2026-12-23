@@ -61,9 +61,8 @@ async def run_model(
 
     To retry a run safely, for example after a timeout, send it again with the
     same request_key. CrowdSmart then returns the receipt of the first run,
-    with "replayed": true, instead of adding another run. Once the version is
-    retired, CrowdSmart refuses such a repeat too: read the receipt with
-    get_model_run.
+    with "replayed": true, instead of adding another run, also when the
+    version was retired since.
 
     When a run fails, the error says why. What to do next:
     - a variable or state that the model does not have: check the names with

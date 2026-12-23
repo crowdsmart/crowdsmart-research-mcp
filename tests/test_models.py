@@ -151,6 +151,7 @@ async def test_a_version_is_named_in_exactly_one_way(
 
 async def test_run_model_returns_a_replayed_receipt_unchanged(api: FakeApi):
     routes, _ = api
+    # CrowdSmart gives it also when the version was retired after the first run.
     routes["POST", RUNS] = ok(receipt(replayed=True))
 
     result = await call_tool(

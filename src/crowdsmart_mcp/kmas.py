@@ -146,8 +146,9 @@ async def list_kmas(archived: bool = False) -> dict[str, Any]:
     already under way goes on (see archive_kma, kma_build toolset). CrowdSmart
     refuses new work on it (error 409), and the reads of its builds, needs and
     switches, until it is restored (restore_kma, kma_build toolset). Its owner
-    can still read its documents, models, forecasts and history, and
-    get_kma_forecast still works out its forecast for a case.
+    can still read its documents, models, forecasts and history.
+    get_kma_forecast then works a forecast out from the readings already
+    recorded.
 
     Args:
         archived: List your archived KMAs instead. "archived" says who
@@ -224,8 +225,8 @@ async def get_kma_forecast(agent_id: Id, case_id: Id) -> dict[str, Any]:
     "pool" gives its "confidence_bits". "admission" shows which documents were
     admitted or set aside, and why. "readings_waiting" counts passages not yet
     read: asking queues their readings on CrowdSmart's worker, so ask again
-    later. A forecast is scored only once it is frozen (freeze_kma_forecast,
-    kma_cases toolset).
+    later. For an archived KMA, asking queues nothing. A forecast is scored
+    only once it is frozen (freeze_kma_forecast, kma_cases toolset).
 
     Show "read_coverage" with the forecast: of the reading calls, how many
     stated a state and entered ("accepted"), stated none ("not_stated"), found
