@@ -76,11 +76,13 @@ async def offer_jam_contribution(
 
     Before an offer, show the user two things from list_my_jam_contributions:
     the consent wording for the contribution's kind ("consent"), word for
-    word, and the names in the contribution's "available_to". Offer only when
+    word, and the agents in the contribution's "available_to", each with its
+    name and ID, because two agents can have the same name. Offer only when
     the user agrees to both in the conversation, and pass the consent_version
     and the agents' IDs that came with them. Never agree for the user. When
     the agents have changed since, CrowdSmart refuses the offer (error 409):
-    list the contributions again, show the new names and ask again.
+    list the contributions again, show which agents are new and which are
+    gone, and ask again.
 
     Offering again, as the user decides, replaces the offer in force: agents
     added to the Jam since then get the claims, and agents no longer chosen

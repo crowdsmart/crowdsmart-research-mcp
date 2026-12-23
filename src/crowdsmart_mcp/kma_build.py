@@ -320,7 +320,10 @@ async def archive_kma(agent_id: Id, reason: str = "") -> dict[str, Any]:
       still open made it, first end that request, which otherwise starts a new
       build in its place: send it again with submit_kma_build_request, with
       the request and request_key that get_kma_build_request shows, but
-      check_only true. This ends it for its whole panel.
+      check_only true. This ends it for its whole panel. CrowdSmart's worker
+      can still start a build until it has read this: wait until the request's
+      stage is no longer "sent again: waiting for the worker", then stop every
+      open build that get_kma_builds shows.
     CrowdSmart refuses both decisions while the KMA is archived (error 409).
 
     The KMA stays attached to its domain: its documents still count as
@@ -349,13 +352,13 @@ async def restore_kma(agent_id: Id, reason: str = "") -> dict[str, Any]:
     """Restore an archived KMA you own: it is in list_kmas again, and it forecasts again.
 
     The KMA has its documents, models and domain, with what the work under way
-    changed meanwhile (see archive_kma). CrowdSmart now reads the case
-    evidence that it left unread, and a build request that is still open goes
-    on with the KMA. CrowdSmart does not make up for a set freeze date
-    whose latest time has passed, and it starts no refit for a case that
-    resolved meanwhile: the next refit counts that case. Restore a KMA only
-    when its owner decides it in the conversation. The reply's "archived" is
-    then null.
+    changed meanwhile (see archive_kma). A build request that is still open
+    goes on with the KMA. The case evidence that CrowdSmart left unread can
+    stay unread until someone asks for that case's forecast with
+    get_kma_forecast. CrowdSmart does not make up for a set freeze date whose
+    latest time has passed, and it starts no refit for a case that resolved
+    meanwhile: the next refit counts that case. Restore a KMA only when its
+    owner decides it in the conversation. The reply's "archived" is then null.
 
     Args:
         agent_id: ID of an archived KMA you own, from list_kmas with archived

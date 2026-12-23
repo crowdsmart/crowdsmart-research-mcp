@@ -721,7 +721,9 @@ async def get_agent_history(
 
     "more" is true when older entries remain. For the next page, give
     "next_before" as before, exactly as it is, with the same kinds: the pages
-    then leave out no entry and repeat none.
+    then leave out no entry and repeat none, while the history stays the same.
+    An entry that changes between two pages, such as a build that is
+    published, can come twice.
 
     A person's history is only for that person. An agent's is for its owner
     and for those who may change the agent. An administrator can read any. It
